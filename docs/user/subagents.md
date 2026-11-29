@@ -11,6 +11,16 @@ T3 Code supports running parallel agents—either spawned natively by a provider
 
 > Tip: Type `@` and part of a model name (such as `@opus` or `@opus:opencode`) in your prompt to tell the agent which model to delegate to without changing the current thread's model.
 
+## Automatically divide and route a task
+
+On web and desktop, choose **Auto-route** in the composer model picker, then send your task. The coordinator considers the enabled model catalog and records a task graph with model choices, routing reasons, dependencies and acceptance checks. Small requests can finish directly when delegation would add unnecessary work. Your draft stays unchanged. Orchestration remains enabled until you select a model manually or turn it off in the picker.
+
+Open **Orchestration** in the thread's right panel to follow the graph. Planned tasks have no worker yet. A completed worker waits for the coordinator to verify its acceptance checks before dependent tasks can start. Inspect an attempt beside the main chat to see its conversation and outputs. On mobile, the graph appears in **Agents**.
+
+**Pause dispatch** prevents new workers from starting while existing workers finish. **Cancel workers** pauses dispatch and stops active graph workers. **Resume dispatch** asks the coordinator to recover the saved graph, preserving verified work and respecting its attempt limits. Failed work needs a new routing or repair rationale before retrying.
+
+Reported tokens include only usage supplied by providers; missing usage stays unknown. Routing preferences are starting guidance, not measured guarantees of quality or savings. Graph workers currently run through providers on the coordinator's environment; manual delegation to linked machines remains available separately.
+
 ## Follow and manage subagents
 
 - **Inspect**: Click a subagent card in the conversation or open **Agents** in the thread to view its timeline.

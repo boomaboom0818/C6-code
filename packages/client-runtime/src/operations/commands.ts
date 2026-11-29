@@ -191,6 +191,7 @@ interface StartThreadBootstrap {
 }
 
 export interface StartThreadTurnInput extends ThreadCommandInput {
+  readonly orchestrationRequested?: true;
   readonly manualContinuationOfRunId?: RunId;
   readonly message: {
     readonly messageId: MessageId;
@@ -839,6 +840,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       workspaceStrategy,
       initialMessage: {
         messageId: input.message.messageId,
+        ...(input.orchestrationRequested ? { orchestrationRequested: true as const } : {}),
         text: input.message.text,
         ...(context ? { context } : {}),
         attachments,
@@ -857,6 +859,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
         creationSource: input.creationSource ?? "web",
         threadId: input.threadId,
         messageId: input.message.messageId,
+        ...(input.orchestrationRequested ? { orchestrationRequested: true as const } : {}),
         ...(input.manualContinuationOfRunId === undefined
           ? {}
           : { manualContinuationOfRunId: input.manualContinuationOfRunId }),
@@ -895,6 +898,7 @@ export const startThreadTurn = Effect.fn("EnvironmentCommands.startThreadTurn")(
       creationSource: input.creationSource ?? "web",
       threadId: input.threadId,
       messageId: input.message.messageId,
+      ...(input.orchestrationRequested ? { orchestrationRequested: true as const } : {}),
       text: input.message.text,
       ...(context ? { context } : {}),
       ...(input.message.idleCompaction === undefined

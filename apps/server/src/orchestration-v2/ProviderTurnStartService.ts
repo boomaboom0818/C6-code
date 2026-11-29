@@ -1,3 +1,4 @@
+import { withOrchestrationRequest } from "@t3tools/shared/orchestrationRequest";
 import { classifyCodexManagedError } from "../provider/CodexManagedErrors.ts";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
@@ -1321,7 +1322,7 @@ export const layer: Layer.Layer<
       });
       let effectiveHandoffs = handoffs;
       let resumeFellBack = false;
-      const messageText = withMessageSenderNote(
+      const baseMessageText = withMessageSenderNote(
         providerMessage,
         projectComposerContextForProvider({
           text: providerMessage.text,
@@ -1329,6 +1330,10 @@ export const layer: Layer.Layer<
         }),
       );
       const slashCommand = isSlashCommandMessage(providerMessage);
+      const messageText =
+        run.requiresTaskGraph && !slashCommand
+          ? withOrchestrationRequest(baseMessageText)
+          : baseMessageText;
       const goalDriver =
         session.driver === "codex" ||
         session.driver === "claudeAgent" ||

@@ -5,13 +5,41 @@ import {
   OrchestratorMcpDelegateTaskInput,
   OrchestratorMcpDelegateTaskResult,
   OrchestratorMcpThreadWaitResult,
+  OrchestratorMcpTaskPlanInput,
 } from "./orchestratorMcp.ts";
 
 const decodeDelegateTaskInput = Schema.decodeUnknownSync(OrchestratorMcpDelegateTaskInput);
 const decodeDelegateTaskResult = Schema.decodeUnknownSync(OrchestratorMcpDelegateTaskResult);
 const decodeThreadWaitResult = Schema.decodeUnknownSync(OrchestratorMcpThreadWaitResult);
+const decodeTaskPlan = Schema.decodeUnknownSync(OrchestratorMcpTaskPlanInput);
 
 describe("orchestrator MCP contracts", () => {
+  it("accepts OpenCode's nested JSON operation and enforces bounded graph policy", () => {
+    const operation = {
+      action: "create",
+      planId: "plan",
+      maxConcurrent: 2,
+      maxAttempts: 2,
+      steps: [
+        {
+          id: "read",
+          text: "Read package",
+          prompt: "Read package.json",
+          acceptance: "Exact package name",
+          dependsOn: [],
+          modelSelection: { instanceId: "codex", model: "worker" },
+          rationale: "Bounded inspection",
+          isolation: "shared",
+        },
+      ],
+    };
+    expect(decodeTaskPlan({ operation: JSON.stringify(operation) })).toEqual(
+      decodeTaskPlan({ operation }),
+    );
+    expect(() => decodeTaskPlan({ operation: { ...operation, maxConcurrent: 5 } })).toThrow();
+    expect(() => decodeTaskPlan({ operation: { ...operation, maxAttempts: 4 } })).toThrow();
+    expect(() => decodeTaskPlan({ operation: { ...operation, steps: [] } })).toThrow();
+  });
   it("decodes cross-provider delegated task requests and durable results", () => {
     const request = decodeDelegateTaskInput({
       task: "Inspect the workspace and report the result.",

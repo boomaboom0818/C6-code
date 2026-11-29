@@ -2450,6 +2450,30 @@ const commandReadsSkipSettledLeafNodes = Effect.gen(function* () {
     [settledCheckpointId],
   );
 
+  for (const status of ["active", "draft"] as const) {
+    yield* store.apply({
+      id: EventId.make(`graph-retention:${status}`),
+      type: "plan.updated",
+      threadId,
+      occurredAt: now,
+      payload: {
+        id: PlanId.make(`graph-retention:${status}`),
+        threadId,
+        runId: settledRun.id,
+        nodeId: settledRun.rootNodeId!,
+        kind: "todo_list",
+        status,
+        orchestration: { maxConcurrent: 2, maxAttempts: 2, revision: 1 },
+        steps: [],
+      },
+    });
+  }
+  const recoveredPlans = (yield* store.getThreadSnapshotWindow(threadId, {
+    rowLimit: 1,
+  })).projection.plans.map((plan) => plan.id);
+  assert.include(recoveredPlans, PlanId.make("graph-retention:active"));
+  assert.include(recoveredPlans, PlanId.make("graph-retention:draft"));
+
   const subagents = [
     ["delivered", settledRun, "completed", "delivered"],
     ["acknowledged", settledRun, "failed", "acknowledged"],

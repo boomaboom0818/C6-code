@@ -271,6 +271,7 @@ describe("V2 environment commands", () => {
 
       yield* startThreadTurn({
         commandId: CommandId.make("launch-existing-worktree"),
+        orchestrationRequested: true,
         threadId: v2ThreadId,
         message: {
           messageId: MessageId.make("message-existing-worktree"),
@@ -296,6 +297,7 @@ describe("V2 environment commands", () => {
       }).pipe(Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor));
 
       expect(launches[0]).toMatchObject({
+        initialMessage: { text: "Continue here", orchestrationRequested: true },
         threadId: v2ThreadId,
         title: "Continue here",
         generateTitle: true,

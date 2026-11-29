@@ -831,6 +831,9 @@ export function useComposerSend(input: ComposerSendInput) {
     const replyTo =
       useComposerDraftStore.getState().getComposerDraft(composerDraftTarget)?.replyTo ?? null;
     const promptForSend = withReplyReference(draftPrompt, replyTo);
+    const orchestrationRequested = useComposerDraftStore
+      .getState()
+      .getComposerDraft(composerDraftTarget)?.orchestrationRequested;
     if (warnStrandedThreadContext(promptForSend, composerThreadContexts)) return;
     if (queuedRunEdit.isEditing) {
       // A queued message stays in its thread, so saving `/side` would send it to main.
@@ -1589,6 +1592,7 @@ export function useComposerSend(input: ComposerSendInput) {
       const startPromise = startThreadTurn({
         environmentId,
         input: {
+          ...(orchestrationRequested ? { orchestrationRequested: true as const } : {}),
           threadId: threadIdForSend,
           message: {
             messageId: messageIdForSend,

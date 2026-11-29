@@ -17,6 +17,9 @@ import {
   OrchestratorMcpFailure,
   type OrchestratorMcpCapabilitiesInput,
   type OrchestratorMcpCapabilitiesResult,
+  type OrchestratorMcpTaskPlanInput,
+  type OrchestratorMcpTaskPlanResult,
+  type OrchestrationTaskPlanMutation,
   type OrchestratorMcpModelOption,
   type OrchestratorMcpCreateThreadsInput,
   type OrchestratorMcpCreateThreadsResult,
@@ -68,6 +71,7 @@ import {
   SECRET_REQUEST_UNSAVED_NOTE,
 } from "@t3tools/contracts";
 import { getProviderOptionCurrentValue, withLegacyUltracodeEffort } from "@t3tools/shared/model";
+import { taskDispatchProblem, type TaskGraphPlan } from "@t3tools/shared/orchestrationTaskPlan";
 import { backgroundWorkHoldsCompletion } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { runRanAfter } from "@t3tools/shared/orchestrationV2ThreadError";
 import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
@@ -180,6 +184,10 @@ type TerminalTaskStatus = Extract<
 >;
 
 export interface OrchestratorMcpServiceShape {
+  readonly taskPlan: (
+    scope: McpInvocationScope,
+    input: OrchestratorMcpTaskPlanInput,
+  ) => Effect.Effect<OrchestratorMcpTaskPlanResult, OrchestratorMcpFailure>;
   readonly capabilities: (
     scope: McpInvocationScope,
     input?: OrchestratorMcpCapabilitiesInput,
@@ -332,11 +340,13 @@ function listCapabilityModels(input: {
     | undefined;
   readonly isPinned: (model: ServerProviderModel) => boolean;
   readonly searchTerms: ReadonlyArray<string>;
+  readonly inventory: boolean;
 }) {
   const rank = new Map(input.preferences?.modelOrder.map((slug, index) => [slug, index]));
   const visible = input.provider.models
     .filter((model) => model.isCustom || !input.preferences?.hiddenModels.includes(model.slug))
     .toSorted((a, b) => (rank.get(a.slug) ?? rank.size) - (rank.get(b.slug) ?? rank.size));
+  if (input.inventory) return { listed: visible, omitted: 0 };
   const { instanceId, driver, displayName } = input.provider;
   const providerText = `${instanceId} ${driver} ${displayName ?? ""}`.toLowerCase();
   // Whole ids like "codex-work" and their parts both name the provider.
@@ -2485,7 +2495,170 @@ const make = Effect.gen(function* () {
     return task;
   });
 
-  return OrchestratorMcpService.of({
+  const service: OrchestratorMcpServiceShape = OrchestratorMcpService.of({
+    taskPlan: Effect.fn("OrchestratorMcpService.taskPlan")(function* (callerScope, input) {
+      const { scope, parent } = yield* loadThreadCaller(callerScope, "orchestration_plan");
+      const key = yield* requestKey(input.clientRequestId);
+      const operation = input.operation;
+      const threadId = parent.thread.id;
+      const readPlan = () =>
+        threadManagement.getPlan(threadId, operation.planId).pipe(
+          Effect.mapError((error) => failure("orchestration_error", errorMessage(error))),
+          Effect.flatMap((plan) =>
+            plan?.kind === "todo_list" && plan.orchestration !== undefined
+              ? Effect.succeed(plan as TaskGraphPlan)
+              : Effect.fail(failure("invalid_request", "Orchestration task graph not found.")),
+          ),
+        );
+      const readWorkers = (plan: TaskGraphPlan) => {
+        const ids = plan.steps.flatMap(
+          (step) => step.orchestration?.attempts.map((attempt) => attempt.taskId) ?? [],
+        );
+        return ids.length === 0 ? Effect.succeed([]) : loadTasks(threadId, ids);
+      };
+      const mutate = Effect.fn("OrchestratorMcpService.mutateTaskPlan")(function* (
+        mutation: OrchestrationTaskPlanMutation,
+      ) {
+        const run =
+          ThreadManagementService.latestActiveRun(parent) ??
+          (yield* backgroundSubagentRun(scope, threadId));
+        if (!run?.rootNodeId)
+          return yield* failure(
+            "parent_not_active",
+            "Task graph changes require an active coordinator run.",
+          );
+        return yield* threadManagement
+          .dispatch({
+            type: "orchestration.plan",
+            commandId: stableCommandId({
+              scope,
+              requestKey: key,
+              operation: `task-plan:${mutation.action}`,
+            }),
+            threadId,
+            runId: run.id,
+            nodeId: run.rootNodeId,
+            mutation,
+          })
+          .pipe(
+            Effect.mapError((error) =>
+              failure(
+                "orchestration_error",
+                userFacingDispatchErrorMessage(error) ?? errorMessage(error),
+              ),
+            ),
+          );
+      });
+      if (operation.action === "create" || operation.action === "route") {
+        const providers = yield* loadProviders;
+        const cwd = yield* parentWorkspaceCwd(parent);
+        const canonical = (modelSelection: ModelSelection) =>
+          resolveTargetRechecking({
+            parent,
+            target: {
+              providerInstanceId: modelSelection.instanceId,
+              model: modelSelection.model,
+              options: modelSelection.options ?? [],
+            },
+            providers,
+            cwd,
+          }).pipe(Effect.map((target) => target.modelSelection));
+        if (operation.action === "create") {
+          const steps = yield* Effect.forEach(operation.steps, (step) =>
+            canonical(step.modelSelection).pipe(
+              Effect.map((modelSelection) => ({ ...step, modelSelection })),
+            ),
+          );
+          yield* mutate({ ...operation, steps });
+        } else
+          yield* mutate({
+            ...operation,
+            modelSelection: yield* canonical(operation.modelSelection),
+          });
+      } else if (
+        operation.action === "verify" ||
+        operation.action === "pause" ||
+        operation.action === "resume"
+      ) {
+        yield* mutate(operation);
+      } else if (operation.action === "cancel") {
+        yield* mutate({ action: "pause", planId: operation.planId });
+        const plan = yield* readPlan();
+        const workers = yield* readWorkers(plan);
+        for (const worker of workers) {
+          if (isOrchestrationV2WorkActive(worker.status))
+            yield* service.cancelTask(scope, {
+              taskId: worker.id,
+              clientRequestId: `${key}:${worker.id}`,
+            });
+        }
+      }
+      let plan = yield* readPlan();
+      let workers = yield* readWorkers(plan);
+      const dispatched: Array<OrchestratorMcpDelegateTaskResult> = [];
+      let dispatchError: string | undefined;
+      if (operation.action === "dispatch" || operation.action === "resume") {
+        for (const step of plan.steps) {
+          if (!step.orchestration || taskDispatchProblem(plan, step.id, workers) !== null) continue;
+          const attempt = step.orchestration.attempts.length;
+          const outcome = yield* service
+            .delegateTask(scope, {
+              task: step.orchestration.prompt,
+              title: step.text,
+              target: {
+                providerInstanceId: step.orchestration.modelSelection.instanceId,
+                model: step.orchestration.modelSelection.model,
+                options: step.orchestration.modelSelection.options ?? [],
+              },
+              isolation: step.orchestration.isolation,
+              mode: "async",
+              planStep: { planId: plan.id, stepId: step.id },
+              clientRequestId: `plan:${plan.id}:${step.id}:attempt:${attempt + 1}`,
+            })
+            .pipe(
+              Effect.map((value) => ({ value })),
+              Effect.catch((error) => Effect.succeed({ error })),
+            );
+          if ("error" in outcome) {
+            dispatchError = outcome.error.message;
+            break;
+          }
+          dispatched.push(outcome.value);
+          plan = yield* readPlan();
+          workers = yield* readWorkers(plan);
+        }
+      }
+      return {
+        planId: plan.id,
+        status: plan.status,
+        revision: plan.orchestration.revision,
+        maxConcurrent: plan.orchestration.maxConcurrent,
+        maxAttempts: plan.orchestration.maxAttempts,
+        pausedByUser: plan.orchestration.pausedByUser === true,
+        readyStepIds: plan.steps
+          .filter((step) => taskDispatchProblem(plan, step.id, workers) === null)
+          .map((step) => step.id),
+        steps: plan.steps.flatMap((step) =>
+          step.orchestration
+            ? [
+                {
+                  id: step.id,
+                  text: step.text,
+                  acceptance: step.orchestration.acceptance,
+                  dependsOn: step.orchestration.dependsOn,
+                  modelSelection: step.orchestration.modelSelection,
+                  rationale: step.orchestration.rationale,
+                  attempts: step.orchestration.attempts,
+                  verification: step.orchestration.verification,
+                  dispatchProblem: taskDispatchProblem(plan, step.id, workers),
+                },
+              ]
+            : [],
+        ),
+        dispatched,
+        ...(dispatchError === undefined ? {} : { dispatchError }),
+      };
+    }),
     scheduleTask: Effect.fn("OrchestratorMcpService.scheduleTask")(function* (scope, input) {
       const { parent, limits } = yield* loadCaller(scope, ["runs"]);
       const projectId = yield* resolveProjectTarget(parent, input.projectId);
@@ -2916,6 +3089,7 @@ const make = Effect.gen(function* () {
             provider,
             preferences: settings.providerModelPreferences?.[provider.instanceId],
             searchTerms,
+            inventory: input.catalog === "inventory",
             isPinned: (model) =>
               model.isCustom ||
               (inherited?.instanceId === provider.instanceId && inherited.model === model.slug) ||
@@ -2932,7 +3106,12 @@ const make = Effect.gen(function* () {
                 ...(model.name.toLowerCase() === model.slug.toLowerCase()
                   ? {}
                   : { label: model.name }),
-                ...(options.length === 0 ? {} : { options: options.map(capabilityModelOption) }),
+                ...(input.catalog === "inventory" || options.length === 0
+                  ? {}
+                  : { options: options.map(capabilityModelOption) }),
+                ...(input.catalog === "inventory" && model.isLegacy
+                  ? { legacy: true as const }
+                  : {}),
                 ...(isFavorite(model) ? { favorite: true as const } : {}),
               };
             }),
@@ -2965,8 +3144,15 @@ const make = Effect.gen(function* () {
           ? undefined
           : PeerForwarding.remoteTarget(callerScope, input.target.environmentId);
       if (input.target !== undefined && environmentId !== undefined) {
-        yield* requireCapability(callerScope);
-        const scope = yield* requireThreadScope(callerScope, "delegate_task");
+        const { scope, parent } = yield* loadThreadCaller(callerScope, "delegate_task");
+        const run =
+          ThreadManagementService.latestActiveRun(parent) ??
+          (yield* backgroundSubagentRun(scope, parent.thread.id));
+        if (input.planStep || run?.requiresTaskGraph)
+          return yield* failure(
+            "invalid_request",
+            "Task graph workers currently run on the coordinator's environment. Use an enabled provider there; cross-environment graph dispatch is not supported.",
+          );
         // The task's child runs as an ordinary thread there; this thread keeps the task.
         const { taskId } = yield* remoteDelegation.delegate(scope, {
           ...input,
@@ -3094,6 +3280,7 @@ const make = Effect.gen(function* () {
               parentThreadId: scope.thread.threadId,
               parentRunId: parentRun.id,
               parentNodeId,
+              ...(input.planStep === undefined ? {} : { planStep: input.planStep }),
               task: taskPrompt(input),
               ...(title === undefined ? {} : { title }),
               modelSelection: target.modelSelection,
@@ -4006,6 +4193,7 @@ const make = Effect.gen(function* () {
       } satisfies OrchestratorMcpThreadInterruptResult;
     }),
   });
+  return service;
 });
 
 export const layer: Layer.Layer<

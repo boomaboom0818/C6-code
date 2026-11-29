@@ -326,7 +326,11 @@ export function ThreadDetailsPanel(props: ThreadDetailsPanelProps) {
               ) : null}
 
               {visible.tasks && props.taskList ? (
-                <ThreadDetailsTasks plan={props.taskList} compact={density !== "full"} />
+                <ThreadDetailsTasks
+                  plan={props.taskList}
+                  compact={density !== "full"}
+                  threadRef={activeThreadRef}
+                />
               ) : null}
 
               {visible.usage ? (

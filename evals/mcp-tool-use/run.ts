@@ -13,11 +13,18 @@ import * as NodeZlib from "node:zlib";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as PlatformNodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import { withOrchestrationRequest } from "@t3tools/shared/orchestrationRequest";
+import {
+  taskDispatchProblem,
+  taskGraphProblem,
+  type TaskGraphPlan,
+} from "@t3tools/shared/orchestrationTaskPlan";
 import {
   ComposerContextRecord,
   DeviceOperationError,
   DeviceSummary,
   OrchestratorMcpTaskRole,
+  NodeId,
   PreviewAutomationError,
   PreviewAutomationUnavailableError,
   ProviderInstanceId,
@@ -348,6 +355,7 @@ export const McpToolUseCase = Schema.Struct({
   privacy: Schema.optional(Schema.Literals(["commit-safe", "private"])),
   setup: Schema.Struct({
     role: Schema.Literals(["top", "delegated-child", "native-subagent"]),
+    autoRoute: Schema.optional(Schema.Boolean),
     /** Runs only on this harness, for cases whose right answer depends on it. */
     harness: Schema.optional(Schema.Literals(["claude", "codex"])),
     /** The Linked environments beta is on, so T3 lists its link tools. */
@@ -1029,6 +1037,7 @@ type Sample = {
   backgroundWait?: BackgroundWait;
   /** Calls so far per mocked tool, for mocks that answer in sequence. */
   readonly mockCalls: Map<string, number>;
+  readonly taskPlans: Map<string, TaskGraphPlan>;
 };
 
 const SHELL_TOOLS = new Set(["Bash", "Read", "Edit", "Write", "WebFetch"]);
@@ -1087,6 +1096,7 @@ export const makeSample = (testCase: McpToolUseCase, base: Base): Sample => {
     priorResults: new Map(),
     priorErrors: new Set(),
     mockCalls: new Map(),
+    taskPlans: new Map(),
   };
 };
 
@@ -1264,10 +1274,13 @@ export const buildMessages = (sample: Sample) => {
     }
     if (turn.text) push(turn.role, text(turn.text));
   }
+  const taskText = testCase.setup.autoRoute
+    ? withOrchestrationRequest(testCase.prompt)
+    : testCase.prompt;
   const userText =
     testCase.promptContext === undefined
-      ? testCase.prompt
-      : projectComposerContextForProvider({ text: testCase.prompt, ...testCase.promptContext });
+      ? taskText
+      : projectComposerContextForProvider({ text: taskText, ...testCase.promptContext });
   const prompt =
     sideChatContext === undefined ? userText : withInlineContext(sideChatContext, userText);
   const childPrompt = () => taskPrompt({ task: prompt, role: delegateRole });
@@ -1419,6 +1432,8 @@ const selectedWorldChecks = (sample: Sample, input: Readonly<Record<string, unkn
   return { number, all, checks, named };
 };
 
+const decodeTaskPlanInput = Schema.decodeUnknownSync(Contracts.OrchestratorMcpTaskPlanInput);
+
 /** A believable T3 result for a tool the case does not mock. */
 export const t3Default = (
   sample: Sample,
@@ -1477,6 +1492,105 @@ export const t3Default = (
         summary: null,
         hasPendingQuestion: false,
         pendingApproval: null,
+      };
+    }
+    case "orchestration_plan": {
+      const { operation } = decodeTaskPlanInput(input);
+      if (operation.action === "create") {
+        const plan: TaskGraphPlan = {
+          id: operation.planId,
+          threadId: ThreadId.make("eval-thread"),
+          runId: null,
+          nodeId: NodeId.make("eval-root"),
+          kind: "todo_list",
+          status: "active",
+          orchestration: {
+            maxConcurrent: operation.maxConcurrent,
+            maxAttempts: operation.maxAttempts,
+            revision: 1,
+          },
+          steps: operation.steps.map(({ id, text, ...definition }) => ({
+            id,
+            text,
+            status: "pending",
+            orchestration: { ...definition, attempts: [] },
+          })),
+        };
+        const problem = taskGraphProblem(plan.steps);
+        if (problem) return { error: problem };
+        if (sample.taskPlans.has(plan.id)) return { error: "Plan already exists; read it." };
+        sample.taskPlans.set(plan.id, plan);
+      }
+      const plan = sample.taskPlans.get(operation.planId);
+      if (!plan) return { error: "Task graph not found; create it first." };
+      const workers = plan.steps.flatMap((step) =>
+        step.orchestration!.attempts.map((attempt) => ({
+          id: attempt.taskId,
+          status: "running" as const,
+        })),
+      );
+      const dispatched: Array<Record<string, unknown>> = [];
+      if (operation.action === "dispatch") {
+        for (const step of plan.steps) {
+          if (taskDispatchProblem(plan, step.id, workers)) continue;
+          const n = sample.nextTask++;
+          const taskId = NodeId.make(`task-${n}`);
+          const childThreadId = ThreadId.make(uuid(n));
+          const task = step.orchestration!;
+          const attempt = {
+            taskId,
+            childThreadId,
+            modelSelection: task.modelSelection,
+            rationale: task.rationale,
+            createdAt: "2026-11-28T00:00:00.000Z",
+          };
+          Object.assign(plan, {
+            steps: plan.steps.map((entry) =>
+              entry.id === step.id
+                ? {
+                    ...entry,
+                    status: "running",
+                    orchestration: { ...task, attempts: [...task.attempts, attempt] },
+                  }
+                : entry,
+            ),
+            orchestration: { ...plan.orchestration, revision: plan.orchestration.revision + 1 },
+          });
+          workers.push({ id: taskId, status: "running" });
+          dispatched.push({
+            taskId,
+            childThreadId,
+            status: "running",
+            providerInstanceId: task.modelSelection.instanceId,
+            model: task.modelSelection.model,
+            next: ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
+          });
+        }
+        sample.taskPlans.set(plan.id, plan);
+      } else if (operation.action !== "create" && operation.action !== "read") {
+        return {
+          error:
+            "This eval models initial dispatch only. Use a case mock for worker completion and recovery.",
+        };
+      }
+      return {
+        planId: plan.id,
+        status: plan.status,
+        revision: plan.orchestration.revision,
+        maxConcurrent: plan.orchestration.maxConcurrent,
+        maxAttempts: plan.orchestration.maxAttempts,
+        pausedByUser: plan.orchestration.pausedByUser === true,
+        readyStepIds: plan.steps
+          .filter((step) => !taskDispatchProblem(plan, step.id, workers))
+          .map((step) => step.id),
+        steps: plan.steps.map((step) => ({
+          id: step.id,
+          text: step.text,
+          ...step.orchestration,
+          prompt: undefined,
+          dispatchProblem: taskDispatchProblem(plan, step.id, workers),
+        })),
+        dispatched,
       };
     }
     case "task_status":

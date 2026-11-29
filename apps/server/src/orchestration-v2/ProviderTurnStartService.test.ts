@@ -2469,6 +2469,39 @@ effectIt.effect.each([
   }),
 );
 
+effectIt.effect.each(["Inspect the retry logic.", "/goal all tests pass"])(
+  "adds orchestration instructions only at the provider boundary: %s",
+  (text) =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text,
+        manualContinuation: true,
+        nativeResumeUnsupported: true,
+        steeringRestart: true,
+        sideChat: { contextRun: "delivered" },
+      });
+      harness.tryHandlePromptCommand.mockReturnValue(Effect.succeed(false));
+      const projection = harness.projection();
+      harness.setProjection({
+        ...projection,
+        runs: projection.runs.map((run) => ({ ...run, requiresTaskGraph: true })),
+      });
+      yield* harness.start;
+      const sent = harness.startTurn.mock.calls[0]?.[0].message.text;
+      if (text.startsWith("/")) expect(sent).toBe(text);
+      else {
+        expect(sent).toContain("<t3_orchestration_request>");
+        expect(sent).toContain(text);
+      }
+      expect(harness.projection().messages.map((message) => message.text)).toContain(text);
+      expect(
+        harness
+          .projection()
+          .messages.some((message) => message.text.includes("<t3_orchestration_request>")),
+      ).toBe(false);
+    }),
+);
+
 effectIt.effect("sends new steering text when restarting a manual continuation", () =>
   Effect.gen(function* () {
     const harness = makeLocalCommandHarness({

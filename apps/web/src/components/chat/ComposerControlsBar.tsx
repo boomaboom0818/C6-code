@@ -24,6 +24,11 @@ import { cn } from "~/lib/utils";
 import { resolveComposerTraitsInput } from "./composerProviderState";
 import { useApplyThreadModelPick } from "./useApplyThreadModelPick";
 import { useStableCallback } from "../../hooks/useStableCallback";
+import { useComposerDraftStore } from "../../composerDraftStore";
+import { useAtomValue } from "@effect/atom-react";
+import { serverEnvironment } from "../../state/server";
+import { toastManager } from "../ui/toast";
+import { removeOrchestrationRequest } from "@t3tools/shared/orchestrationRequest";
 import {
   ComposerEffortColumn,
   ComposerPickerFooter,
@@ -42,6 +47,7 @@ const MODEL_TRIGGER_STATES = "data-popup-open:bg-accent data-popup-open:text-for
 
 export function ComposerControlsBar(props: {
   environmentId: EnvironmentId;
+  composerDraftTarget: ChatComposerProps["composerDraftTarget"];
   workspaceCwd: string | null;
   routeKind: ChatComposerProps["routeKind"];
   routeThreadRef: ChatComposerProps["routeThreadRef"];
@@ -132,6 +138,12 @@ export function ComposerControlsBar(props: {
     modelPickerIconClassName,
     getModelDisabledReason,
   } = props;
+  const taskGraphsSupported =
+    useAtomValue(serverEnvironment.configValueAtom(props.environmentId))?.environment.capabilities
+      .orchestrationTaskGraphs === true;
+  const autoRouteEnabled = useComposerDraftStore(
+    (state) => state.getComposerDraft(props.composerDraftTarget)?.orchestrationRequested === true,
+  );
   const accessMatchesDefault = compatibleRuntimeMode === defaultRuntimeMode;
   const {
     accessDisplay,
@@ -197,7 +209,10 @@ export function ComposerControlsBar(props: {
       multipleModelSelections={multipleModelSelections}
       onMultipleModelSelectionsChange={onMultipleModelSelectionsChange}
       selectedModelSelection={selectedModelSelection}
-      onProviderModelSelect={onProviderModelSelect}
+      onProviderModelSelect={(instanceId, model) => {
+        onPromptEdit(removeOrchestrationRequest);
+        onProviderModelSelect(instanceId, model);
+      }}
       activeInstanceId={
         providerCatalogPending
           ? (activeThreadModelSelection?.instanceId ?? selectedInstanceId)
@@ -219,6 +234,7 @@ export function ComposerControlsBar(props: {
         MODEL_TRIGGER_STATES,
         composerControlsCollapsed ? "min-w-13 shrink text-xs!" : "min-w-13",
       )}
+      {...(autoRouteEnabled ? { triggerLabel: gt("Orchestrate") } : {})}
       triggerSuffix={effort.suffix}
       triggerDetail={effort.detail}
       triggerShortcuts={
@@ -231,6 +247,33 @@ export function ComposerControlsBar(props: {
           runtimeMode={compatibleRuntimeMode}
           runtimeModeOptions={compatibleRuntimeModeOptions}
           onRuntimeModeChange={handleRuntimeModeChange}
+          providers={
+            taskGraphsSupported ? providerInstanceEntries.map((entry) => entry.snapshot) : undefined
+          }
+          autoRouteEnabled={autoRouteEnabled}
+          onAutoRouteSelect={(instanceId, model, rationale) => {
+            if (autoRouteEnabled) {
+              useComposerDraftStore
+                .getState()
+                .setOrchestrationRequested(props.composerDraftTarget, false);
+              onModelPickerOpenChange(false);
+              return;
+            }
+            onMultipleModelSelectionsChange(null);
+            onProviderModelSelect(instanceId, model);
+            onPromptEdit(removeOrchestrationRequest);
+            useComposerDraftStore
+              .getState()
+              .setOrchestrationRequested(props.composerDraftTarget, true);
+            onModelPickerOpenChange(false);
+            toastManager.add({
+              type: "info",
+              title: gt("Orchestration enabled"),
+              description: gt("Send your task to plan, route, and verify work. {rationale}", {
+                rationale,
+              }),
+            });
+          }}
         />
       }
       terminalOpen={terminalOpen}

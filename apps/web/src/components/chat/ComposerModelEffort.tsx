@@ -4,11 +4,17 @@ import {
   isReasoningControl,
   selectableProviderOptionChoices,
 } from "@t3tools/client-runtime/model-traits";
-import type { ProviderOptionDescriptor, RuntimeMode } from "@t3tools/contracts";
+import { recommendModelFromCatalog } from "@t3tools/client-runtime/state/orchestration-workspace";
+import type {
+  ProviderInstanceId,
+  ProviderOptionDescriptor,
+  RuntimeMode,
+  ServerProvider,
+} from "@t3tools/contracts";
 import type { EffortDisplay } from "@t3tools/contracts/settings";
 import { getProviderOptionCurrentLabel } from "@t3tools/shared/model";
 import { msg, T, useGT, useMessages } from "gt-react";
-import { CheckIcon, ChevronRightIcon, ChevronUpIcon, WorkflowIcon } from "lucide-react";
+import { BotIcon, CheckIcon, ChevronRightIcon, ChevronUpIcon, WorkflowIcon } from "lucide-react";
 import { type KeyboardEvent, type ReactNode, use, useRef, useState } from "react";
 
 import { m, type MessageResolver } from "~/i18n/messages";
@@ -22,6 +28,7 @@ import {
   MenuTrigger,
 } from "../ui/menu";
 import { Switch } from "../ui/switch";
+import { Button } from "../ui/button";
 import type { ComposerControlSize } from "./ComposerControl";
 import { ComposerPermissionsSection, type RuntimeModeOption } from "./ComposerFooterControls";
 import { composerFloatingLayerProps, focusCheckedPermission } from "./composerEventScope";
@@ -725,11 +732,53 @@ export function ComposerPickerFooter(props: {
   runtimeMode: RuntimeMode;
   runtimeModeOptions: ReadonlyArray<RuntimeModeOption>;
   onRuntimeModeChange: (mode: RuntimeMode) => void;
+  providers?: ReadonlyArray<ServerProvider> | undefined;
+  autoRouteEnabled?: boolean;
+  onAutoRouteSelect?:
+    | ((instanceId: ProviderInstanceId, model: string, rationale: string) => void)
+    | undefined;
 }) {
+  const gt = useGT();
+  const messages = useMessages();
+  const autoRoute = (() => {
+    if (!props.providers || props.providers.length === 0 || !props.onAutoRouteSelect) return null;
+    const rec = recommendModelFromCatalog("coordinator", props.providers, messages);
+    if (!rec.providerInstanceId || !rec.modelSlug) return null;
+    return rec;
+  })();
   return (
     <div className="flex flex-wrap items-center gap-2 border-t border-border/70 bg-muted/40 px-3 py-2">
       {props.traits ? <SpeedControl traits={props.traits} /> : null}
       {props.traits ? <UltracodeControl traits={props.traits} /> : null}
+      {autoRoute && props.onAutoRouteSelect ? (
+        <SharedTooltipTrigger
+          render={
+            <Button
+              variant="outline"
+              size="xs"
+              aria-pressed={props.autoRouteEnabled ?? false}
+              data-testid="composer-auto-route-button"
+              onClick={() =>
+                props.onAutoRouteSelect?.(
+                  autoRoute.providerInstanceId!,
+                  autoRoute.modelSlug!,
+                  autoRoute.rationale,
+                )
+              }
+            />
+          }
+          label={autoRoute.rationale}
+        >
+          <BotIcon aria-hidden="true" className="size-3 text-primary" />
+          <span>
+            {props.autoRouteEnabled
+              ? gt("Turn off orchestration")
+              : gt("Auto-route ({model})", {
+                  model: autoRoute.modelName ?? autoRoute.modelSlug,
+                })}
+          </span>
+        </SharedTooltipTrigger>
+      ) : null}
       <PermissionsMenu
         runtimeMode={props.runtimeMode}
         options={props.runtimeModeOptions}

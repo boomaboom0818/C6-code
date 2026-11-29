@@ -1,4 +1,11 @@
 import { OrchestrationMessageContext } from "./composerContext.ts";
+import {
+  OrchestrationTaskDetails,
+  OrchestrationTaskPlanPolicy,
+  OrchestrationTaskPlanMutation,
+  OrchestrationTaskPlanRef,
+  OrchestrationTaskPlanControlInput,
+} from "./orchestrationTaskPlan.ts";
 import { withRecordIdTable } from "./orchestrationV2IdTable.ts";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
@@ -834,6 +841,7 @@ export const OrchestrationV2Run = Schema.Struct({
   modelSelection: ModelSelection,
   providerThreadId: Schema.NullOr(ProviderThreadId),
   userMessageId: MessageId,
+  requiresTaskGraph: Schema.optional(Schema.Literal(true)),
   rootNodeId: Schema.NullOr(NodeId),
   activeAttemptId: Schema.NullOr(RunAttemptId),
   status: OrchestrationV2RunStatus,
@@ -1577,6 +1585,7 @@ export const OrchestrationV2PlanStep = Schema.Struct({
   status: Schema.Literals(["pending", "running", "completed"]),
   durationAnchorAt: Schema.optional(IsoDateTime),
   durationMs: Schema.optional(NonNegativeInt),
+  orchestration: Schema.optional(OrchestrationTaskDetails),
 });
 export type OrchestrationV2PlanStep = typeof OrchestrationV2PlanStep.Type;
 
@@ -1617,6 +1626,7 @@ export const OrchestrationV2PlanArtifact = Schema.Union([
   Schema.Struct({
     ...OrchestrationV2PlanArtifactBaseFields,
     kind: Schema.Literal("todo_list"),
+    orchestration: Schema.optional(OrchestrationTaskPlanPolicy),
     steps: Schema.Array(OrchestrationV2PlanStep),
     explanation: Schema.optional(Schema.String),
   }),
@@ -3327,6 +3337,15 @@ export type OrchestrationV2DomainEventJson = typeof OrchestrationV2DomainEventJs
 
 export const OrchestrationV2Command = Schema.Union([
   Schema.Struct({
+    type: Schema.Literal("orchestration.plan"),
+    userControl: Schema.optional(Schema.Literal(true)),
+    commandId: CommandId,
+    threadId: ThreadId,
+    runId: RunId,
+    nodeId: NodeId,
+    mutation: OrchestrationTaskPlanMutation,
+  }),
+  Schema.Struct({
     type: Schema.Literal("thread.stop"),
     commandId: CommandId,
     threadId: ThreadId,
@@ -3374,6 +3393,7 @@ export const OrchestrationV2Command = Schema.Union([
       Schema.Struct({
         messageId: MessageId,
         text: Schema.String,
+        orchestrationRequested: Schema.optional(Schema.Literal(true)),
         attachments: Schema.Array(ChatAttachment),
         context: Schema.optional(OrchestrationMessageContext),
         titleSeed: Schema.optional(TrimmedNonEmptyString),
@@ -3641,6 +3661,7 @@ export const OrchestrationV2Command = Schema.Union([
     threadId: ThreadId,
     messageId: MessageId,
     text: Schema.String,
+    orchestrationRequested: Schema.optional(Schema.Literal(true)),
     context: Schema.optional(OrchestrationMessageContext),
     attachments: Schema.Array(ChatAttachment),
     titleSeed: Schema.optional(TrimmedNonEmptyString),
@@ -3807,6 +3828,7 @@ export const OrchestrationV2Command = Schema.Union([
   }),
   Schema.Struct({
     type: Schema.Literal("delegated_task.request"),
+    planStep: Schema.optional(OrchestrationTaskPlanRef),
     ...OrchestrationV2CreationFields,
     commandId: CommandId,
     parentThreadId: ThreadId,
@@ -4136,6 +4158,7 @@ export const ORCHESTRATION_V2_WS_METHODS = {
   getWorkflowScript: "orchestration.getWorkflowScript",
   getNativeChildWork: "orchestration.getNativeChildWork",
   stopWorkflow: "orchestration.stopWorkflow",
+  controlTaskPlan: "orchestration.controlTaskPlan",
   forceStopThread: "orchestration.forceStopThread",
   getTurnItem: "orchestration.getTurnItem",
   launchThread: "orchestration.launchThread",
@@ -4206,6 +4229,7 @@ export const OrchestrationV2ThreadLaunchInput = Schema.Struct({
     Schema.Struct({
       messageId: Schema.optional(MessageId),
       text: Schema.String,
+      orchestrationRequested: Schema.optional(Schema.Literal(true)),
       context: Schema.optional(OrchestrationMessageContext),
       attachments: Schema.Array(ChatAttachment),
     }),
@@ -4837,6 +4861,7 @@ export const OrchestrationV2RpcSchemas = {
     input: OrchestrationV2StopWorkflowInput,
     output: Schema.Void,
   },
+  controlTaskPlan: { input: OrchestrationTaskPlanControlInput, output: Schema.Void },
   forceStopThread: {
     input: OrchestrationV2ForceStopThreadInput,
     output: OrchestrationV2ForceStopThreadResult,

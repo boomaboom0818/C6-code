@@ -1,9 +1,10 @@
-import type { OrchestrationV2PlanStep } from "@t3tools/contracts";
-import { CheckIcon, ChevronDownIcon, CircleDotIcon, CircleIcon } from "lucide-react";
+import type { OrchestrationV2PlanStep, ScopedThreadRef } from "@t3tools/contracts";
+import { CheckIcon, ChevronDownIcon, CircleDotIcon, CircleIcon, NetworkIcon } from "lucide-react";
 import { msg, useGT, useMessages } from "gt-react";
 import { useState } from "react";
 
 import { cn } from "../../lib/utils";
+import { useRightPanelStore } from "../../rightPanelStore";
 import { formatDuration } from "@t3tools/shared/orchestrationTimingCopy";
 import { type TaskListPlan } from "../../session-logic";
 import { Button } from "../ui/button";
@@ -19,9 +20,11 @@ const STATUS_LABEL = {
 export function ThreadDetailsTasks({
   plan,
   compact,
+  threadRef,
 }: {
   readonly plan: TaskListPlan;
   readonly compact: boolean;
+  readonly threadRef?: ScopedThreadRef | undefined;
 }) {
   const gt = useGT();
   const m = useMessages();
@@ -64,29 +67,41 @@ export function ThreadDetailsTasks({
       headingId="thread-details-tasks-heading"
       title={gt("Tasks")}
       actions={
-        <Button
-          variant="ghost-muted"
-          size="micro"
-          aria-expanded={expanded}
-          aria-label={
-            expanded
-              ? gt("Collapse tasks, {done} of {total} completed", {
-                  done,
-                  total: plan.steps.length,
-                })
-              : gt("Expand tasks, {done} of {total} completed", {
-                  done,
-                  total: plan.steps.length,
-                })
-          }
-          onClick={() => setExpanded((value) => !value)}
-        >
-          {count}
-          <ChevronDownIcon
-            aria-hidden
-            className={cn("size-3 shrink-0 transition-transform", !expanded && "-rotate-90")}
-          />
-        </Button>
+        <div className="flex items-center gap-1">
+          {threadRef ? (
+            <Button
+              variant="ghost-muted"
+              size="micro"
+              aria-label={gt("Open Orchestration Workspace")}
+              onClick={() => useRightPanelStore.getState().open(threadRef, "orchestration")}
+            >
+              <NetworkIcon aria-hidden className="size-3 shrink-0" />
+            </Button>
+          ) : null}
+          <Button
+            variant="ghost-muted"
+            size="micro"
+            aria-expanded={expanded}
+            aria-label={
+              expanded
+                ? gt("Collapse tasks, {done} of {total} completed", {
+                    done,
+                    total: plan.steps.length,
+                  })
+                : gt("Expand tasks, {done} of {total} completed", {
+                    done,
+                    total: plan.steps.length,
+                  })
+            }
+            onClick={() => setExpanded((value) => !value)}
+          >
+            {count}
+            <ChevronDownIcon
+              aria-hidden
+              className={cn("size-3 shrink-0 transition-transform", !expanded && "-rotate-90")}
+            />
+          </Button>
+        </div>
       }
     >
       <ul data-thread-details-task-list className="flex max-h-48 flex-col overflow-y-auto text-xs">

@@ -88,7 +88,15 @@ import {
   managedRuntimeModeCeilingMessage,
 } from "@t3tools/contracts";
 import * as KeyedLock from "@t3tools/shared/KeyedLock";
+import {
+  taskGraphProblem,
+  taskDispatchProblem,
+  taskMutationProblem,
+  taskVerified,
+  type TaskGraphPlan,
+} from "@t3tools/shared/orchestrationTaskPlan";
 import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { isOrchestrationRequest } from "@t3tools/shared/orchestrationRequest";
 import { expandAssistantCitationsForProvider } from "@t3tools/shared/assistantCitations";
 import { modelSwitchSince } from "./modelSwitch.ts";
 import {
@@ -485,6 +493,13 @@ export interface OrchestratorV2Shape {
     fields: ReadonlyArray<K>,
     filter?: ProjectionRecordFilter,
   ) => Effect.Effect<ProjectionRecords<K>, OrchestratorV2Error>;
+  readonly getPlan: (
+    threadId: ThreadId,
+    planId: import("@t3tools/contracts").PlanId,
+  ) => Effect.Effect<
+    import("@t3tools/contracts").OrchestrationV2PlanArtifact | undefined,
+    OrchestratorV2Error
+  >;
   readonly listAppOwnedChildThreadIds: (
     threadId: ThreadId,
   ) => Effect.Effect<ReadonlyArray<ThreadId>, OrchestratorV2Error>;
@@ -685,6 +700,7 @@ function commandThreadId(command: OrchestrationV2ServerCommand): ThreadId {
     case "thread.runtime-mode.set":
     case "thread.interaction-mode.set":
     case "thread.model-selection.set":
+    case "orchestration.plan":
     case "provider-session.detach":
     case "message.dispatch":
     case "notification.delivery.accept":
@@ -7408,6 +7424,20 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           }
         : undefined,
     );
+    const requiresTaskGraph =
+      command.orchestrationRequested === true ||
+      isOrchestrationRequest(command.text) ||
+      [
+        command.delegatedCompletion?.parentRunId,
+        command.restartContinuationOfRunId,
+        command.manualContinuationOfRunId,
+        command.usageLimitContinuationOfRunId,
+        command.steerFollowUpOfRunId,
+      ].some(
+        (id) =>
+          id !== undefined &&
+          projection.runs.find((run) => run.id === id)?.requiresTaskGraph === true,
+      );
     if (command.steerFollowUpOfRunId !== undefined) {
       const source = projection.runs.find((run) => run.id === command.steerFollowUpOfRunId);
       if (
@@ -8126,11 +8156,32 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     }
     if (dispatchMode.type === "steer_active" || dispatchMode.type === "restart_active") {
       yield* ensureGoalCommandSupported(command, command, modelSelection.instanceId);
+      const target = projection.runs.find((run) => run.id === dispatchMode.targetRunId);
+      if (requiresTaskGraph && target && !target.requiresTaskGraph) {
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "run.updated",
+          threadId: command.threadId,
+          runId: target.id,
+          occurredAt: yield* DateTime.now,
+          payload: { ...target, requiresTaskGraph: true },
+        });
+      }
       yield* dispatchSteerIntoRun({
         command,
         events,
         effects,
-        projection,
+        projection:
+          requiresTaskGraph && target
+            ? {
+                ...projection,
+                runs: projection.runs.map((run) =>
+                  run.id === target.id ? { ...run, requiresTaskGraph: true } : run,
+                ),
+              }
+            : projection,
         modelSelection:
           delegatedCompletion === undefined && notification === undefined
             ? modelSelection
@@ -8395,6 +8446,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         modelSelection,
         providerThreadId: queuedProviderThread.id,
         userMessageId: command.messageId,
+        ...(requiresTaskGraph ? { requiresTaskGraph: true as const } : {}),
         rootNodeId,
         activeAttemptId: attemptId,
         status: "queued",
@@ -8838,6 +8890,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         modelSelection,
         providerThreadId,
         userMessageId: command.messageId,
+        ...(requiresTaskGraph ? { requiresTaskGraph: true as const } : {}),
         rootNodeId,
         activeAttemptId: attemptId,
         status: dispatchMode.type === "defer_start" ? "preparing" : "starting",
@@ -9659,6 +9712,7 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       modelSelection,
       providerThreadId: providerThread.id,
       userMessageId: command.messageId,
+      ...(requiresTaskGraph ? { requiresTaskGraph: true as const } : {}),
       rootNodeId,
       activeAttemptId: attemptId,
       status: "starting",
@@ -10185,6 +10239,172 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       ),
     );
 
+  const loadTaskGraph = Effect.fn("orchestrationV2.loadTaskGraph")(function* (
+    command: OrchestrationV2Command,
+    threadId: ThreadId,
+    planId: import("@t3tools/contracts").PlanId,
+  ) {
+    const plan = yield* projectionStore.getPlan(threadId, planId).pipe(mapDispatchError(command));
+    if (plan?.kind !== "todo_list" || plan.orchestration === undefined) {
+      return yield* new OrchestratorDispatchError({
+        commandId: command.commandId,
+        commandType: command.type,
+        cause: "Orchestration task graph not found.",
+      });
+    }
+    return plan as TaskGraphPlan;
+  });
+
+  const taskGraphWorkers = Effect.fn("orchestrationV2.taskGraphWorkers")(function* (
+    plan: TaskGraphPlan,
+  ) {
+    const ids = plan.steps.flatMap(
+      (step) => step.orchestration?.attempts.map((attempt) => attempt.taskId) ?? [],
+    );
+    if (ids.length === 0) return [];
+    const records = yield* projectionStore.getThreadRecords(plan.threadId, ["subagents"], {
+      subagentIds: ids,
+    });
+    return records.subagents;
+  });
+
+  const dispatchTaskGraphMutation = Effect.fn("orchestrationV2.dispatch.taskGraphMutation")(
+    function* (
+      command: Extract<OrchestrationV2Command, { type: "orchestration.plan" }>,
+      events: Ref.Ref<Array<OrchestrationV2DomainEvent>>,
+    ) {
+      const reject = (cause: string) =>
+        new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause,
+        });
+      const parent = yield* projectionStore
+        .getRunProviderRecords(command.threadId, command.runId, command.nodeId)
+        .pipe(mapDispatchError(command));
+      const run = parent.runs.find((entry) => entry.id === command.runId);
+      if (
+        command.mutation.action !== "pause" &&
+        command.mutation.action !== "resume" &&
+        (!run ||
+          !(isActiveRun(run) || (yield* backgroundSubagentOutlivesRun(run))) ||
+          run.rootNodeId !== command.nodeId ||
+          (yield* stopReachedRun(command, command.threadId, run.id)))
+      )
+        return yield* reject("Task graph mutations require the active coordinator run.");
+      const mutation = command.mutation;
+      let plan: TaskGraphPlan;
+      if (mutation.action === "create") {
+        if (
+          yield* projectionStore
+            .getPlan(command.threadId, mutation.planId)
+            .pipe(mapDispatchError(command))
+        )
+          return yield* reject("This plan id already exists. Read it instead of replacing it.");
+        const steps = mutation.steps.map(({ id, text, ...definition }) => ({
+          id,
+          text,
+          status: "pending" as const,
+          orchestration: { ...definition, attempts: [] },
+        }));
+        const problem = taskGraphProblem(steps);
+        if (problem) return yield* reject(problem);
+        plan = {
+          id: mutation.planId,
+          threadId: command.threadId,
+          runId: command.runId,
+          nodeId: command.nodeId,
+          kind: "todo_list",
+          status: "active",
+          steps,
+          orchestration: {
+            maxConcurrent: mutation.maxConcurrent,
+            maxAttempts: mutation.maxAttempts,
+            revision: 1,
+          },
+        };
+      } else {
+        plan = yield* loadTaskGraph(command, command.threadId, mutation.planId);
+        const workers = yield* taskGraphWorkers(plan).pipe(mapDispatchError(command));
+        const problem = taskMutationProblem(plan, mutation, workers);
+        if (problem) return yield* reject(problem);
+        if (mutation.action === "pause" || mutation.action === "resume") {
+          if (
+            mutation.action === "resume" &&
+            plan.orchestration.pausedByUser &&
+            !command.userControl
+          )
+            return yield* reject(
+              "This graph was paused by the user. Resume it from the orchestration workspace.",
+            );
+          const { pausedByUser: _pausedByUser, ...policy } = plan.orchestration;
+          plan = {
+            ...plan,
+            orchestration:
+              mutation.action === "resume"
+                ? policy
+                : {
+                    ...plan.orchestration,
+                    ...(command.userControl ? { pausedByUser: true as const } : {}),
+                  },
+            status:
+              mutation.action === "pause"
+                ? "draft"
+                : plan.steps.every(taskVerified)
+                  ? "completed"
+                  : "active",
+          };
+        } else {
+          plan = {
+            ...plan,
+            steps: plan.steps.map((step) => {
+              if (step.id !== mutation.stepId || !step.orchestration) return step;
+              if (mutation.action === "verify")
+                return {
+                  ...step,
+                  status: mutation.passed ? ("completed" as const) : ("pending" as const),
+                  orchestration: {
+                    ...step.orchestration,
+                    verification: {
+                      taskId: mutation.taskId,
+                      passed: mutation.passed,
+                      evidence: mutation.evidence,
+                    },
+                  },
+                };
+              return {
+                ...step,
+                status: "pending" as const,
+                orchestration: {
+                  ...step.orchestration,
+                  modelSelection: mutation.modelSelection,
+                  rationale: mutation.rationale,
+                },
+              };
+            }),
+          };
+          if (plan.status !== "draft")
+            plan = { ...plan, status: plan.steps.every(taskVerified) ? "completed" : "active" };
+        }
+        plan = {
+          ...plan,
+          orchestration: { ...plan.orchestration, revision: plan.orchestration.revision + 1 },
+        };
+      }
+      yield* emit(
+        events,
+        command,
+      )({
+        type: "plan.updated",
+        threadId: command.threadId,
+        runId: command.runId,
+        nodeId: command.nodeId,
+        occurredAt: yield* DateTime.now,
+        payload: plan,
+      });
+    },
+  );
+
   const dispatchDelegatedTaskRequest = Effect.fn("orchestrationV2.dispatch.delegatedTaskRequest")(
     function* (
       command: Extract<OrchestrationV2Command, { readonly type: "delegated_task.request" }>,
@@ -10233,6 +10453,43 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
         });
       }
 
+      if (parentRun.requiresTaskGraph && !command.planStep)
+        return yield* new OrchestratorDispatchError({
+          commandId: command.commandId,
+          commandType: command.type,
+          cause:
+            "Orchestration mode requires a recorded task graph. Use orchestration_plan before dispatching workers.",
+        });
+      let taskGraph: TaskGraphPlan | undefined;
+      if (command.planStep) {
+        taskGraph = yield* loadTaskGraph(command, command.parentThreadId, command.planStep.planId);
+        const workers = yield* taskGraphWorkers(taskGraph).pipe(mapDispatchError(command));
+        const problem = taskDispatchProblem(taskGraph, command.planStep.stepId, workers);
+        if (problem)
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: problem,
+          });
+        const step = taskGraph.steps.find((entry) => entry.id === command.planStep!.stepId)!;
+        const dependencyEvidence = step.orchestration!.dependsOn.map((id) => {
+          const upstream = taskGraph!.steps.find((entry) => entry.id === id)!;
+          return `${upstream.id} (${upstream.text}): ${upstream.orchestration!.verification!.evidence}`;
+        });
+        if (!modelSelectionsEqual(step.orchestration!.modelSelection, command.modelSelection))
+          return yield* new OrchestratorDispatchError({
+            commandId: command.commandId,
+            commandType: command.type,
+            cause: "The dispatched model must match the recorded routing decision.",
+          });
+        command = {
+          ...command,
+          task: TrimmedNonEmptyString.make(
+            `${step.orchestration!.prompt}\n\nAcceptance checks: ${step.orchestration!.acceptance}${dependencyEvidence.length ? `\nVerified upstream evidence:\n${dependencyEvidence.join("\n")}` : ""}\nRouting/repair brief: ${step.orchestration!.rationale}${step.orchestration!.verification?.passed === false ? `\nPrevious verification failed: ${step.orchestration!.verification!.evidence}` : ""}\nDo this bounded task yourself. Do not delegate. Report evidence, changed paths, check results and unresolved issues concisely.`,
+          ),
+        };
+      }
+
       const targetAdapter = yield* providerAdapters.get(command.modelSelection.instanceId).pipe(
         Effect.mapError(
           (cause) =>
@@ -10248,6 +10505,50 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       const taskNodeId = idAllocator.derive.delegatedTaskNode({
         commandId: command.commandId,
       });
+      if (taskGraph && command.planStep) {
+        const stepId = command.planStep.stepId;
+        const updated: TaskGraphPlan = {
+          ...taskGraph,
+          orchestration: {
+            ...taskGraph.orchestration,
+            revision: taskGraph.orchestration.revision + 1,
+          },
+          steps: taskGraph.steps.map((step) =>
+            step.id !== stepId || !step.orchestration
+              ? step
+              : {
+                  ...step,
+                  status: "running",
+                  orchestration: {
+                    ...step.orchestration,
+                    attempts: [
+                      ...step.orchestration.attempts,
+                      {
+                        taskId: taskNodeId,
+                        childThreadId: idAllocator.derive.delegatedTaskThread({
+                          commandId: command.commandId,
+                        }),
+                        modelSelection: command.modelSelection,
+                        rationale: step.orchestration.rationale,
+                        createdAt: DateTime.formatIso(now),
+                      },
+                    ],
+                  },
+                },
+          ),
+        };
+        yield* emit(
+          events,
+          command,
+        )({
+          type: "plan.updated",
+          threadId: command.parentThreadId,
+          runId: parentRun.id,
+          nodeId: command.parentNodeId,
+          occurredAt: now,
+          payload: updated,
+        });
+      }
       const childThreadId = idAllocator.derive.delegatedTaskThread({
         commandId: command.commandId,
       });
@@ -16602,6 +16903,9 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
       case "delegated_task.request":
         yield* dispatchDelegatedTaskRequest(command, events, effects);
         break;
+      case "orchestration.plan":
+        yield* dispatchTaskGraphMutation(command, events);
+        break;
       case "delegated_task.remote.request":
         yield* dispatchRemoteDelegatedTaskRequest(command, events);
         break;
@@ -17701,6 +18005,11 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
           .getThreadRecords(threadId, fields, filter)
           .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause })));
       },
+    ),
+    getPlan: Effect.fn("OrchestratorV2.getPlan")((threadId, planId) =>
+      projectionStore
+        .getPlan(threadId, planId)
+        .pipe(Effect.mapError((cause) => new OrchestratorProjectionError({ threadId, cause }))),
     ),
     listAppOwnedChildThreadIds: Effect.fn("OrchestratorV2.listAppOwnedChildThreadIds")(
       function (threadId) {

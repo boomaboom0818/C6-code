@@ -1,6 +1,8 @@
 import {
   OrchestratorMcpCapabilitiesInput,
   OrchestratorMcpCapabilitiesResult,
+  OrchestratorMcpTaskPlanInput,
+  OrchestratorMcpTaskPlanResult,
   OrchestrationV2StopWorkflowInput,
   OrchestratorMcpEnvironmentLinkInput,
   OrchestratorMcpEnvironmentLinkResult,
@@ -74,7 +76,7 @@ const threadMetadataDependencies = [
 
 const OrchestratorCapabilitiesTool = Tool.make("orchestrator_capabilities", {
   description:
-    "List providers, models, options, and runtime modes for `delegate_task`. Short list. `search` finds others. Any catalog model works.",
+    "List providers, models, options, and runtime modes for `delegate_task`. Default: short list with options. `catalog:inventory`: every visible model, no option details. `search` finds option details. Any catalog model works.",
   parameters: OrchestratorMcpCapabilitiesInput,
   success: OrchestratorMcpCapabilitiesResult,
   failure: OrchestratorMcpFailure,
@@ -193,6 +195,18 @@ const ListScheduledTasksTool = Tool.make("list_scheduled_tasks", {
   .annotate(Tool.Readonly, true)
   .annotate(Tool.Destructive, false)
   .annotate(Tool.Idempotent, true);
+
+const TaskPlanTool = Tool.make("orchestration_plan", {
+  description:
+    "Durable task graph for this coordinator thread. operation.create records tasks, dependencies, model choices/reasons, acceptance checks and retry/concurrency limits; starts no workers. dispatch launches ready tasks asynchronously within the limits, adding verified upstream evidence to their briefs. verify records evidence for the latest completed attempt; dependents require passed verification. route records a new model and repair rationale for failed or unstarted work; the rationale and failed verification evidence are included in the next worker brief. It preserves attempt history and verified tasks. read recovers state. pause blocks new dispatch; resume permits it and dispatches ready work. cancel pauses and stops graph workers; resume can retry settled cancelled work within the attempt budget. Use stable plan and step ids and clientRequestId for mutations. Never claim verification without running or inspecting the required checks.",
+  parameters: OrchestratorMcpTaskPlanInput,
+  success: OrchestratorMcpTaskPlanResult,
+  failure: OrchestratorMcpFailure,
+  failureMode: "return",
+  dependencies,
+})
+  .annotate(Tool.Title, "Manage orchestration task graph")
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenFromOutsideClients);
 
 const DeleteScheduledTaskTool = Tool.make("delete_scheduled_task", {
   description:
@@ -364,6 +378,7 @@ const EnvironmentUnlinkTool = Tool.make("t3_environment_unlink", {
 
 export const OrchestratorToolkit = Toolkit.make(
   OrchestratorCapabilitiesTool,
+  TaskPlanTool,
   DelegateTaskTool,
   TaskStatusTool,
   TaskCancelTool,

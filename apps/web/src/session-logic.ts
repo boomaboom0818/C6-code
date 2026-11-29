@@ -250,8 +250,15 @@ export function findLatestTaskList(projection: ThreadStructure | null): TaskList
   let latest: TaskListPlan | null = null;
   for (const plan of projection.plans) {
     if (plan.kind !== "todo_list" || plan.status === "superseded") continue;
+    const activeGraph =
+      plan.orchestration !== undefined && (plan.status === "active" || plan.status === "draft");
+    const latestActiveGraph =
+      latest?.orchestration !== undefined &&
+      (latest.status === "active" || latest.status === "draft");
+    if (latestActiveGraph && !activeGraph) continue;
     if (
       latest === null ||
+      (activeGraph && !latestActiveGraph) ||
       (runOrdinals.get(plan.runId) ?? -1) >= (runOrdinals.get(latest.runId) ?? -1)
     ) {
       latest = plan;

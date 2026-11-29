@@ -17,6 +17,8 @@ import {
   isOrchestrationV2WorkActive,
   MessageId,
   OrchestrationV2StopWorkflowError,
+  OrchestrationTaskPlanControlError,
+  type OrchestrationTaskPlanControlInput,
   type OrchestrationV2StopWorkflowInput,
   OrchestrationV2ForceStopThreadError,
   type OrchestrationV2ForceStopThreadInput,
@@ -46,6 +48,7 @@ import {
 } from "@t3tools/contracts";
 import { delegatedTaskProgress } from "@t3tools/provider-core/server/subagentProjection";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
+import { taskVerified } from "@t3tools/shared/orchestrationTaskPlan";
 import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";
 import { AgentScope } from "@t3tools/shared/AgentScope";
 import * as Clock from "effect/Clock";
@@ -154,6 +157,7 @@ export type ThreadManagementTerminalRunStatus = Extract<
 >;
 
 export interface ThreadManagementSendInput {
+  readonly orchestrationRequested?: true;
   readonly projectId: ProjectId;
   readonly commandId: CommandId;
   readonly threadId: ThreadId;
@@ -417,6 +421,9 @@ export type ThreadManagementError = typeof ThreadManagementError.Type;
 type ThreadManagementFailure = ThreadManagementError | Orchestrator.OrchestratorV2Error;
 
 export interface ThreadManagementServiceShape {
+  readonly controlTaskPlan: (
+    input: OrchestrationTaskPlanControlInput,
+  ) => Effect.Effect<void, OrchestrationTaskPlanControlError>;
   readonly searchThreadStream: (
     input: OrchestrationV2SearchThreadInput,
   ) => Stream.Stream<OrchestrationV2SearchThreadResult, Orchestrator.OrchestratorV2Error>;
@@ -442,6 +449,7 @@ export interface ThreadManagementServiceShape {
     readonly itemId: TurnItemId;
   }) => Effect.Effect<OrchestrationV2GetTurnItemResult, Orchestrator.OrchestratorV2Error>;
   readonly getThreadRecords: Orchestrator.OrchestratorV2["Service"]["getThreadRecords"];
+  readonly getPlan: Orchestrator.OrchestratorV2["Service"]["getPlan"];
   readonly getThreadProjection: (
     threadId: ThreadId,
   ) => Effect.Effect<OrchestrationV2ThreadProjection, Orchestrator.OrchestratorV2Error>;
@@ -980,6 +988,7 @@ const make = Effect.gen(function* () {
       ...(input.senderThreadId === undefined ? {} : { senderThreadId: input.senderThreadId }),
       ...(input.linkedSender === undefined ? {} : { linkedSender: input.linkedSender }),
       text: input.text,
+      ...(input.orchestrationRequested ? { orchestrationRequested: true as const } : {}),
       attachments: input.attachments,
       ...(input.modelSelection === undefined ? {} : { modelSelection: input.modelSelection }),
       ...(input.freshContext ? { freshContext: true } : {}),
@@ -1912,7 +1921,92 @@ const make = Effect.gen(function* () {
     if (failures[0] !== undefined) return yield* failures[0];
   });
 
+  const controlTaskPlan = Effect.fn("ThreadManagementService.controlTaskPlan")(
+    function* (input: OrchestrationTaskPlanControlInput) {
+      const plan = yield* orchestrator.getPlan(input.threadId, input.planId);
+      if (plan?.kind !== "todo_list" || !plan.orchestration || plan.runId === null)
+        return yield* new OrchestrationTaskPlanControlError({
+          threadId: input.threadId,
+          detail: "Orchestration task graph not found.",
+        });
+      yield* orchestrator.dispatch({
+        type: "orchestration.plan",
+        commandId: input.commandId,
+        threadId: input.threadId,
+        runId: plan.runId,
+        nodeId: plan.nodeId,
+        userControl: true,
+        mutation: { action: input.action === "resume" ? "resume" : "pause", planId: plan.id },
+      });
+      const updated = yield* orchestrator.getPlan(input.threadId, input.planId);
+      if (updated?.kind !== "todo_list" || !updated.orchestration)
+        return yield* new OrchestrationTaskPlanControlError({
+          threadId: input.threadId,
+          detail: "Orchestration task graph not found after control action.",
+        });
+      if (input.action === "cancel") {
+        const ids = updated.steps.flatMap(
+          (step) => step.orchestration?.attempts.map((attempt) => attempt.taskId) ?? [],
+        );
+        if (ids.length > 0) {
+          const records = yield* orchestrator.getThreadRecords(input.threadId, ["subagents"], {
+            subagentIds: ids,
+          });
+          for (const [index, task] of records.subagents.entries()) {
+            if (!isOrchestrationV2WorkActive(task.status) || task.childThreadId === null) continue;
+            const childThreadId = task.childThreadId;
+            const commandId = CommandId.make(`${input.commandId}:cancel:${index}`);
+            yield* orchestrator.cancelDelegatedTask({
+              parentThreadId: input.threadId,
+              taskId: task.id,
+              command: {
+                type: "thread.stop",
+                commandId,
+                threadId: childThreadId,
+                stopDelegatedTasks: false,
+                reason: "Orchestration task graph cancelled by user",
+              },
+              stopDescendants: (remoteDispatch) =>
+                stopDelegatedTasks({
+                  threadId: childThreadId,
+                  commandId,
+                  remoteDispatch,
+                  reason: "Orchestration task graph cancelled by user",
+                }),
+            });
+          }
+        }
+      } else if (input.action === "resume" && !updated.steps.every(taskVerified)) {
+        const { thread } = yield* orchestrator.getThreadRecords(input.threadId, []);
+        yield* sendToThread({
+          projectId: thread.projectId,
+          threadId: input.threadId,
+          commandId: CommandId.make(`${input.commandId}:resume`),
+          messageId: MessageId.make(`${input.commandId}:resume-message`),
+          orchestrationRequested: true,
+          text: `Resume task graph ${plan.id}. Use orchestration_plan read to recover its state. Preserve verified work. For cancelled or failed attempts, record a new retry/routing rationale before dispatch. Dispatch ready tasks, await actual completion and verify acceptance checks.`,
+          attachments: [],
+          mode: "auto",
+          createdBy: "user",
+          creationSource: "web",
+        });
+      }
+    },
+    (effect, input) =>
+      effect.pipe(
+        Effect.mapError((error) =>
+          error._tag === "OrchestrationTaskPlanControlError"
+            ? error
+            : new OrchestrationTaskPlanControlError({
+                threadId: input.threadId,
+                detail: error instanceof Error ? error.message : String(error),
+              }),
+        ),
+      ),
+  );
+
   return ThreadManagementService.of({
+    controlTaskPlan,
     ensureLegacyTranscript,
     searchThreadStream: (input) =>
       Stream.unwrap(
@@ -1979,6 +2073,7 @@ const make = Effect.gen(function* () {
       },
     ),
     getThreadProjection,
+    getPlan: orchestrator.getPlan,
     getCheckpointContext,
     getThreadSnapshot,
     getThreadTranscript,

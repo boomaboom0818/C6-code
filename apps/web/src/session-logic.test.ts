@@ -749,6 +749,16 @@ describe("V2 session presentation", () => {
       steps: text === "" ? [] : [{ id: `step-${ordinal}`, text, status: "pending" as const }],
     });
     const runs = [run(1), run(2), run(3)];
+    const graph = {
+      ...plan(1, "Durable graph"),
+      orchestration: { maxConcurrent: 2, maxAttempts: 2, revision: 1 },
+    };
+    expect(
+      findLatestTaskList({ ...projection, runs, plans: [graph, plan(3, "Native checklist")] })?.id,
+    ).toBe(graph.id);
+    expect(
+      findLatestTaskList({ ...projection, runs, plans: [plan(3, "Native checklist"), graph] })?.id,
+    ).toBe(graph.id);
 
     expect(
       findLatestTaskList({

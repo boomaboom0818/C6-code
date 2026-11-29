@@ -7,6 +7,29 @@ import * as PlatformError from "effect/PlatformError";
 
 import { clearStaleGpuCaches, resolveUserDataPath } from "./DesktopUserData.ts";
 
+it.effect("uses a dedicated desktop profile without migrating the standard profile", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-fork-profile-" });
+    const standard = path.join(directory, "t3code-v2", "Local State");
+    const isolated = path.join(directory, "fork-profile");
+    yield* fs.makeDirectory(path.join(directory, "t3code-v2"), { recursive: true });
+    yield* fs.writeFileString(standard, "standard profile");
+    assert.equal(
+      yield* resolveUserDataPath({
+        appDataDirectory: directory,
+        isDevelopment: false,
+        platform: "win32",
+        userDataDirectory: isolated,
+      }),
+      isolated,
+    );
+    assert.isFalse(yield* fs.exists(path.join(isolated, "Local State")));
+    assert.equal(yield* fs.readFileString(standard), "standard profile");
+  }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
 it.effect.each(["t3code", "T3 Code (Alpha)"])(
   "preserves Windows credential keys from %s without copying browser databases",
   (sourceName) =>

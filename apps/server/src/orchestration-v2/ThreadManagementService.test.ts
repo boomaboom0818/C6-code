@@ -3,7 +3,10 @@ import {
   CommandId,
   EnvironmentId,
   MessageId,
+  NodeId,
+  PlanId,
   type OrchestrationV2Command,
+  type OrchestrationV2ServerCommand,
   type OrchestrationV2Run,
   type OrchestrationV2ProviderThread,
   ProviderThreadId,
@@ -99,6 +102,105 @@ it("stamps authoritative provenance on commands that create threads or messages"
 
 const layerReceiptsTest = CommandReceiptStore.layer.pipe(
   Layer.provide(SqlitePersistence.layerMemory),
+);
+
+it.effect(
+  "graph cancellation rereads attempts after pausing and cancels only active workers",
+  () => {
+    const threadId = ThreadId.make("graph-controls");
+    const planId = PlanId.make("graph-controls-plan");
+    const taskId = NodeId.make("graph-active-worker");
+    const childThreadId = ThreadId.make("graph-child");
+    const commands: Array<OrchestrationV2ServerCommand> = [];
+    const cancellations: Array<string> = [];
+    const layerTest = ThreadManagementService.layer.pipe(
+      Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+      Layer.provide(
+        Layer.mock(Orchestrator.OrchestratorV2)({
+          getPlan: () =>
+            Effect.succeed({
+              id: planId,
+              threadId,
+              runId: RunId.make("graph-run"),
+              nodeId: NodeId.make("graph-root"),
+              kind: "todo_list",
+              status: "active",
+              orchestration: { maxConcurrent: 2, maxAttempts: 2, revision: 1 },
+              steps: [
+                {
+                  id: "a",
+                  text: "Inspect package",
+                  status: "running",
+                  orchestration: {
+                    prompt: "Read package",
+                    acceptance: "Exact field",
+                    dependsOn: [],
+                    modelSelection: {
+                      instanceId: ProviderInstanceId.make("codex"),
+                      model: "worker",
+                    },
+                    rationale: "Bounded inspection",
+                    isolation: "shared",
+                    attempts:
+                      commands.length === 0
+                        ? []
+                        : [
+                            {
+                              taskId,
+                              childThreadId,
+                              modelSelection: {
+                                instanceId: ProviderInstanceId.make("codex"),
+                                model: "worker",
+                              },
+                              rationale: "Bounded inspection",
+                              createdAt: "2026-11-28T00:00:00.000Z",
+                            },
+                          ],
+                  },
+                },
+              ],
+            }),
+          getThreadRecords: (_threadId, _fields, filter) => {
+            expect(filter?.subagentIds).toEqual([taskId]);
+            return Effect.succeed({
+              subagents: [
+                { id: taskId, childThreadId, status: "running" },
+                {
+                  id: NodeId.make("finished"),
+                  childThreadId: ThreadId.make("finished-child"),
+                  status: "completed",
+                },
+              ],
+            } as unknown as OrchestrationV2ThreadProjection);
+          },
+          dispatch: (command) =>
+            Effect.sync(() => {
+              commands.push(command);
+              return { sequence: 1, storedEvents: [] };
+            }),
+          cancelDelegatedTask: ({ taskId: id }) =>
+            Effect.sync(() => {
+              cancellations.push(id);
+            }),
+        }),
+      ),
+      Layer.provide(ServerSettings.layerTest()),
+      Layer.provideMerge(layerReceiptsTest),
+    );
+    return Effect.gen(function* () {
+      const threads = yield* ThreadManagementService.ThreadManagementService;
+      yield* threads.controlTaskPlan({
+        threadId,
+        planId,
+        action: "cancel",
+        commandId: CommandId.make("cancel-graph"),
+      });
+      expect(commands).toMatchObject([
+        { type: "orchestration.plan", userControl: true, mutation: { action: "pause", planId } },
+      ]);
+      expect(cancellations).toEqual([taskId]);
+    }).pipe(Effect.provide(layerTest));
+  },
 );
 
 const layerDispatchChokepointTest =

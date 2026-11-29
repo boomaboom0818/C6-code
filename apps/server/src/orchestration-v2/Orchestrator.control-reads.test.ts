@@ -1031,6 +1031,190 @@ it.effect("implements a proposed plan that the command projection leaves out", (
   }).pipe(Effect.provide(layerTest)),
 );
 
+it.effect("persists graph dispatch links atomically and gates dependents on verified work", () =>
+  Effect.gen(function* () {
+    const orchestrator = yield* Orchestrator.OrchestratorV2;
+    const projections = yield* ProjectionStore.ProjectionStoreV2;
+    const threadId = ThreadId.make("thread:task-graph");
+    const planId = PlanId.make("plan:task-graph");
+    yield* orchestrator.dispatch({
+      type: "thread.create",
+      commandId: CommandId.make("graph:create-thread"),
+      threadId,
+      projectId: ProjectId.make("project:graph"),
+      title: "Graph",
+      modelSelection,
+      runtimeMode: "full-access",
+      interactionMode: "default",
+      branch: null,
+      worktreePath: null,
+      createdBy: "user",
+      creationSource: "web",
+    });
+    yield* orchestrator.dispatch({
+      type: "message.dispatch",
+      commandId: CommandId.make("graph:start"),
+      threadId,
+      messageId: MessageId.make("graph:message"),
+      text: "Do the bounded task.",
+      orchestrationRequested: true,
+      attachments: [],
+      modelSelection,
+      dispatchMode: { type: "defer_start" },
+      createdBy: "user",
+      creationSource: "web",
+    });
+    const projection = yield* projections.getThreadProjection(threadId);
+    const run = projection.runs[0]!;
+    assert.isTrue(run.requiresTaskGraph);
+    assert.equal(projection.messages[0]?.text, "Do the bounded task.");
+    const nodeId = run.rootNodeId!;
+    const graphCommand = { type: "orchestration.plan" as const, threadId, runId: run.id, nodeId };
+    const definition = {
+      prompt: "Read the requested file.",
+      acceptance: "Report the exact field.",
+      modelSelection,
+      rationale: "Known task fit.",
+      isolation: "shared" as const,
+    };
+    yield* orchestrator.dispatch({
+      ...graphCommand,
+      commandId: CommandId.make("graph:plan"),
+      mutation: {
+        action: "create",
+        planId,
+        maxConcurrent: 2,
+        maxAttempts: 2,
+        steps: [
+          { ...definition, id: "a", text: "Read input", dependsOn: [] },
+          { ...definition, id: "b", text: "Use input", dependsOn: ["a"] },
+        ],
+      },
+    });
+    const delegate = (stepId: string, commandId: string) => ({
+      type: "delegated_task.request" as const,
+      commandId: CommandId.make(commandId),
+      parentThreadId: threadId,
+      parentRunId: run.id,
+      parentNodeId: nodeId,
+      task: "This untrusted text must not replace the stored brief.",
+      modelSelection,
+      runtimeMode: "full-access" as const,
+      interactionMode: "default" as const,
+      planStep: { planId, stepId },
+      createdBy: "agent" as const,
+      creationSource: "mcp" as const,
+    });
+    const blocked = yield* orchestrator.dispatch(delegate("b", "graph:blocked")).pipe(Effect.flip);
+    assert.instanceOf(blocked, Orchestrator.OrchestratorDispatchError);
+    const { planStep: _planStep, ...unlinked } = delegate("a", "graph:unlinked");
+    assert.instanceOf(
+      yield* orchestrator.dispatch(unlinked).pipe(Effect.flip),
+      Orchestrator.OrchestratorDispatchError,
+    );
+    yield* orchestrator.dispatch({
+      ...graphCommand,
+      commandId: CommandId.make("graph:user-pause"),
+      userControl: true,
+      mutation: { action: "pause", planId },
+    });
+    assert.instanceOf(
+      yield* orchestrator.dispatch(delegate("a", "graph:paused")).pipe(Effect.flip),
+      Orchestrator.OrchestratorDispatchError,
+    );
+    assert.instanceOf(
+      yield* orchestrator
+        .dispatch({
+          ...graphCommand,
+          commandId: CommandId.make("graph:model-resume"),
+          mutation: { action: "resume", planId },
+        })
+        .pipe(Effect.flip),
+      Orchestrator.OrchestratorDispatchError,
+    );
+    yield* orchestrator.dispatch({
+      ...graphCommand,
+      commandId: CommandId.make("graph:user-resume"),
+      userControl: true,
+      mutation: { action: "resume", planId },
+    });
+    const dispatched = yield* orchestrator.dispatch(delegate("a", "graph:dispatch-a"));
+    const workerEvent = dispatched.storedEvents.find(
+      (event) => event.event.type === "subagent.updated",
+    );
+    assert.isDefined(workerEvent);
+    if (workerEvent?.event.type !== "subagent.updated") return;
+    const worker = workerEvent.event.payload;
+    assert.include(worker.prompt ?? "", definition.prompt);
+    assert.notInclude(worker.prompt ?? "", "untrusted");
+    const stored = yield* projections.getPlan(threadId, planId);
+    assert.isTrue(
+      stored?.kind === "todo_list" &&
+        stored.steps[0]?.orchestration?.attempts[0]?.taskId === worker.id,
+    );
+    yield* orchestrator.dispatch(delegate("a", "graph:dispatch-a"));
+    const duplicate = yield* orchestrator
+      .dispatch(delegate("a", "graph:duplicate-a"))
+      .pipe(Effect.flip);
+    assert.instanceOf(duplicate, Orchestrator.OrchestratorDispatchError);
+    const premature = yield* orchestrator
+      .dispatch({
+        ...graphCommand,
+        commandId: CommandId.make("graph:premature"),
+        mutation: {
+          action: "verify",
+          planId,
+          stepId: "a",
+          taskId: worker.id,
+          passed: true,
+          evidence: "Not actually complete",
+        },
+      })
+      .pipe(Effect.flip);
+    assert.instanceOf(premature, Orchestrator.OrchestratorDispatchError);
+    const now = yield* DateTime.now;
+    yield* projections.apply({
+      id: EventId.make("graph:worker-complete"),
+      type: "subagent.updated",
+      threadId,
+      occurredAt: now,
+      payload: {
+        ...worker,
+        status: "completed",
+        completedAt: now,
+        updatedAt: now,
+        result: "Exact field",
+      },
+    });
+    yield* orchestrator.dispatch({
+      ...graphCommand,
+      commandId: CommandId.make("graph:verify"),
+      mutation: {
+        action: "verify",
+        planId,
+        stepId: "a",
+        taskId: worker.id,
+        passed: true,
+        evidence: "Compared with the source file: exact match.",
+      },
+    });
+    const downstream = yield* orchestrator.dispatch(delegate("b", "graph:dispatch-b"));
+    const downstreamWorker = downstream.storedEvents.find(
+      (entry) => entry.event.type === "subagent.updated",
+    );
+    assert.isTrue(
+      downstreamWorker?.event.type === "subagent.updated" &&
+        downstreamWorker.event.payload.prompt?.includes(
+          "Compared with the source file: exact match.",
+        ),
+    );
+    const final = yield* projections.getPlan(threadId, planId);
+    assert.isTrue(
+      final?.kind === "todo_list" && final.steps[1]?.orchestration?.attempts.length === 1,
+    );
+  }).pipe(Effect.provide(layerTest)),
+);
+
 it.effect("settles only the stopped run's background work, once", () =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;

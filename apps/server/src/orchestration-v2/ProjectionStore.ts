@@ -4645,6 +4645,8 @@ export const layer: Layer.Layer<ProjectionStoreV2, never, ProjectionStoreService
                 WHERE plan.thread_id = ${threadId}
                   AND (
                     (plan.status = 'active' AND NOT ${todoListOfSettledRun(sql`plan`)})
+                    OR (plan.status IN ('active', 'draft')
+                      AND json_type(plan.payload_json, '$.orchestration') = 'object')
                     OR plan.plan_id = ${latestTodoList?.plan_id ?? null}
                     OR plan.plan_id IN (
                       SELECT value FROM json_each(${cohortPlanIds})

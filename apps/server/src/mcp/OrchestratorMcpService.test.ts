@@ -2402,10 +2402,13 @@ describe("OrchestratorMcpService provider resolution", () => {
       },
     ];
 
-    const capabilitiesWith = (search?: string) =>
+    const capabilitiesWith = (search?: string, catalogMode?: "inventory") =>
       Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
-        return yield* service.capabilities(scope, search === undefined ? {} : { search });
+        return yield* service.capabilities(scope, {
+          ...(search === undefined ? {} : { search }),
+          ...(catalogMode === undefined ? {} : { catalog: catalogMode }),
+        });
       }).pipe(
         Effect.provide(
           layerOrchestratorService.pipe(
@@ -2508,6 +2511,29 @@ describe("OrchestratorMcpService provider resolution", () => {
           models: ["gpt-5"],
           omitted: 0,
         });
+      }),
+    );
+
+    it.effect("inventories every visible model without repeating option details", () =>
+      Effect.gen(function* () {
+        const inventory = yield* capabilitiesWith(undefined, "inventory");
+        const codex = inventory.providers[0]!;
+        const opencode = inventory.providers[1]!;
+        assert.deepEqual(
+          codex.models.map((model) => model.id),
+          ["gpt-6", "gpt-5", "gpt-4", "gpt-3", "my-alpha"],
+        );
+        assert.deepEqual(
+          opencode.models.map((model) => model.id),
+          [
+            "oc/m12",
+            ...opencodeSlugs.filter((slug) => slug !== "oc/m12" && slug !== "oc/m02"),
+            "oc-custom",
+          ],
+        );
+        assert.isUndefined(opencode.omittedModels);
+        assert.isUndefined(codex.models[0]!.options);
+        assert.isTrue(codex.models.find((model) => model.id === "gpt-5")?.legacy);
       }),
     );
 

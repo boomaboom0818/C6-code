@@ -1,6 +1,12 @@
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
+import {
+  OrchestrationTaskPlanMutation,
+  OrchestrationTaskPlanRef,
+  OrchestrationTaskDetails,
+} from "./orchestrationTaskPlan.ts";
+import { ModelSelection } from "./modelSelection.ts";
 
 import { AuthMcpClientAccess } from "./auth.ts";
 import {
@@ -170,6 +176,7 @@ export type OrchestratorMcpTerminalDelegatedTaskStatus =
 
 export const OrchestratorMcpDelegateTaskInput = Schema.Struct({
   task: OrchestratorMcpPrompt,
+  planStep: Schema.optional(OrchestrationTaskPlanRef),
   // Some providers send the whole target object as JSON text.
   target: Schema.optional(
     Schema.Union([OrchestratorMcpTarget, Schema.fromJsonString(OrchestratorMcpTarget)]),
@@ -256,6 +263,55 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
   next: Schema.optional(OrchestratorMcpRunningTaskNext),
 });
 export type OrchestratorMcpDelegateTaskResult = typeof OrchestratorMcpDelegateTaskResult.Type;
+
+const OrchestratorMcpTaskPlanOperation = Schema.Union([
+  OrchestrationTaskPlanMutation,
+  Schema.Struct({
+    action: Schema.Literal("read"),
+    planId: OrchestrationTaskPlanRef.fields.planId,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("dispatch"),
+    planId: OrchestrationTaskPlanRef.fields.planId,
+  }),
+  Schema.Struct({
+    action: Schema.Literal("cancel"),
+    planId: OrchestrationTaskPlanRef.fields.planId,
+  }),
+]);
+export const OrchestratorMcpTaskPlanInput = Schema.Struct({
+  operation: Schema.Union([
+    OrchestratorMcpTaskPlanOperation,
+    Schema.fromJsonString(OrchestratorMcpTaskPlanOperation),
+  ]),
+  clientRequestId: Schema.optional(OrchestratorMcpClientRequestId),
+});
+export type OrchestratorMcpTaskPlanInput = typeof OrchestratorMcpTaskPlanInput.Type;
+export const OrchestratorMcpTaskPlanResult = Schema.Struct({
+  planId: OrchestrationTaskPlanRef.fields.planId,
+  status: Schema.String,
+  revision: PositiveInt,
+  maxConcurrent: PositiveInt,
+  maxAttempts: PositiveInt,
+  pausedByUser: Schema.Boolean,
+  readyStepIds: Schema.Array(Schema.String),
+  steps: Schema.Array(
+    Schema.Struct({
+      id: Schema.String,
+      text: Schema.String,
+      acceptance: Schema.String,
+      dependsOn: Schema.Array(Schema.String),
+      modelSelection: ModelSelection,
+      rationale: Schema.String,
+      dispatchProblem: Schema.NullOr(Schema.String),
+      attempts: OrchestrationTaskDetails.fields.attempts,
+      verification: OrchestrationTaskDetails.fields.verification,
+    }),
+  ),
+  dispatched: Schema.Array(OrchestratorMcpDelegateTaskResult),
+  dispatchError: Schema.optional(Schema.String),
+});
+export type OrchestratorMcpTaskPlanResult = typeof OrchestratorMcpTaskPlanResult.Type;
 
 export const OrchestratorMcpTaskStatusInput = Schema.Struct({
   taskId: NodeId,
@@ -643,6 +699,12 @@ export type OrchestratorMcpThreadInterruptResult = typeof OrchestratorMcpThreadI
 
 export const OrchestratorMcpCapabilitiesInput = Schema.Struct({
   environmentId: OrchestratorMcpEnvironmentTarget,
+  catalog: Schema.optional(
+    Schema.Literal("inventory").annotate({
+      description:
+        "All visible model ids and labels, without option details. Use provider defaults. Reuse this inventory across tasks.",
+    }),
+  ),
   search: Schema.optional(
     TrimmedNonEmptyString.check(Schema.isMaxLength(200)).annotate({
       description: "Match model ids and labels. Replaces the short list.",
@@ -670,6 +732,7 @@ export const OrchestratorMcpProviderCapability = Schema.Struct({
       options: Schema.optional(Schema.Array(OrchestratorMcpModelOption)),
       /** Set only on the user's favorite models. */
       favorite: Schema.optional(Schema.Literal(true)),
+      legacy: Schema.optional(Schema.Literal(true)),
     }),
   ),
   /** Models left out of `models`: unlisted visible models, or matches past the cap with `search`. */

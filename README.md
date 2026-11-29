@@ -1,121 +1,52 @@
-<p align="center">
-  <a href="https://t3.codes">
-    <img src="./assets/prod/t3-black-web-icon-192x192.png" width="80" height="80" alt="T3 Code logo" />
-  </a>
-</p>
+# Orchestration Workspace
 
-<h1 align="center">T3 Code</h1>
+An unofficial, experimental fork of [T3 Code](https://github.com/pingdotgg/t3code) by [boomaboom0818](https://github.com/boomaboom0818). This project is not affiliated with, endorsed by, or maintained by T3 Tools.
 
-<p align="center">The open-source control plane for coding agents.</p>
+The goal is to give a coding task to a coordinator that discovers your available models, delegates bounded work, verifies results, and keeps the whole process visible in a native workspace. Optimize total work, subscription quota, and elapsed time while preserving the task's required reasoning and capabilities.
 
-<p align="center">
-  <a href="https://t3.codes/download"><strong>Download</strong></a> ·
-  <a href="https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824">iOS</a> ·
-  <a href="https://play.google.com/store/apps/details?id=com.t3tools.t3code">Android</a> ·
-  <a href="https://app.t3.codes">Web</a> ·
-  <a href="./docs/README.md">Docs</a> ·
-  <a href="https://discord.gg/jn4EGJjrvv">Discord</a>
-</p>
+## What this fork adds
 
-<p align="center">
-  <a href="https://t3.codes">
-    <img src="./.github/readme/hero.webp" width="100%" alt="T3 Code on desktop with a finished Claude thread, next to the phone app asking to approve a command from Codex" />
-  </a>
-</p>
+- **Auto-route mode:** enable it in the composer model picker and send a task. The coordinator sizes the work; trivial requests can finish directly.
+- **Durable task graphs:** record task boundaries, real dependencies, model selections, routing reasons, and acceptance checks before dispatching workers.
+- **Bounded execution:** independent tasks can run concurrently. Dependencies require verified completion, and retries require a new repair or routing rationale within the recorded attempt budget.
+- **A native workspace:** inspect planned and dispatched tasks, running or blocked work, outputs, verification evidence, and attempt history beside the main conversation.
+- **Controls:** pause new dispatches, cancel active graph workers, and resume from the saved graph without repeating verified work.
+- **Catalog discovery:** consider enabled providers and their advertised models, including Codex, Claude, Grok, Antigravity, OpenCode, and configured local models. Model-family preferences are guidance, not an allowlist or benchmark ranking.
+- **Manual control:** ordinary model selection remains available and turns orchestration mode off.
 
-T3 Code runs the coding agents on your machine and gives them one fast interface. Start a thread at your desk, then approve the next step from your phone.
+The implementation reuses T3 Code's existing delegation, permissions, worktrees, event persistence, and client runtime. Reported usage comes from providers; missing usage remains unknown. The fork does not claim measured token savings or universally optimal model choices.
 
-It works with Claude Code, Codex, Cursor, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code, fx, and any [ACP](./docs/user/providers-acp.md) agent. If an agent is set up on your computer, T3 Code can control it.
+## Try it from source
 
-## What you get
+Use the Node version declared in `package.json` and install [Vite+](https://viteplus.dev/).
 
-- **Your subscriptions.** T3 Code does not resell tokens. It drives the agents you are already signed in to.
-- **Every agent in one place.** Change models in the middle of a thread. Let Claude hand a task to Codex.
-- **Desktop, web, and phone.** One server, and every client shows the same threads. There are apps for iOS and Android.
-- **Remote ready.** Run agents on any machine. Connect over your local network, Tailscale, or [T3 Connect](./docs/user/remote-access.md).
-- **Git built in.** Each thread can work in its own worktree. Review the diff, then commit, push, and open a pull request with one button.
-- **Fast.** Performance is a feature here. We measure it, and we treat a dropped frame as a bug.
-- **Open.** Source code is MIT licensed. If you don't like something, fork it under your own branding (see [Trademarks and forks](#trademarks-and-forks)).
-
-## Install
-
-### Desktop app
-
-[Download T3 Code](https://t3.codes/download) for macOS, Windows, or Linux. You can also use a package manager:
-
-| Platform       | Command                                                              |
-| -------------- | -------------------------------------------------------------------- |
-| macOS          | `brew install --cask t3-code`                                        |
-| Windows        | `winget install T3Tools.T3Code` or `scoop install extras/t3code`     |
-| Arch Linux     | `yay -S t3code-bin`                                                  |
-| Nix            | `nix profile add github:NixOS/nixpkgs/nixos-unstable#t3code`         |
-| Debian, Ubuntu | `.deb` from [Releases](https://github.com/pingdotgg/t3code/releases) |
-
-### Command line
-
-This installs the `t3` command. Run `t3` to start the server and open the web app.
-
-```bash
-curl -fsSL https://t3.codes/install.sh | sh
+```sh
+git clone --branch feat/orchestration-task-graphs https://github.com/boomaboom0818/t3-orchestrator.git
+cd t3-orchestrator
+vp i
+vp run dev --home-dir .t3
 ```
 
-On Windows, in PowerShell:
+Use the URL printed by the development runner. The explicit `.t3` home keeps development data separate from an installed T3 Code application's data. Configure your providers, choose **Auto-route**, and send a substantive task. Open **Orchestration** from the right panel's add menu or the command palette to follow it.
 
-```powershell
-irm https://t3.codes/install.ps1 | iex
-```
+See [subagents and automatic routing](docs/user/subagents.md), [provider guides](docs/README.md), and [development setup](docs/operations/00_development.md).
 
-To try it once without an install, run `npx t3@latest`.
+## Existing history and desktop builds
 
-### Phone
+Projects and threads belong to their server. Connect the fork's client to an existing T3 Code server to access the same live history without making a divergent database copy. That server must remain running. Connecting to an older stock server does not upgrade its backend or enable this fork's orchestration contracts; automatic task graphs require the fork's server.
 
-Get the app from the [App Store](https://apps.apple.com/us/app/t3-code-remote-claude-more/id6787819824) or [Google Play](https://play.google.com/store/apps/details?id=com.t3tools.t3code). Then follow [remote access](./docs/user/remote-access.md) to connect it to your computer.
+Desktop packaging uses the upstream build scripts. For a separate installation, set `T3CODE_HOME` to a dedicated data home and `T3CODE_DESKTOP_USER_DATA_DIR` to a dedicated Chromium profile. Do not run simultaneous servers against the same SQLite database. Packaged downloads and an automatic fork update feed are not published here.
 
-### Sign in to an agent
+## Status and limitations
 
-T3 Code needs one agent that is installed and signed in. For example, install [Claude Code](https://claude.com/product/claude-code) and run `claude auth login`, or install [Codex CLI](https://developers.openai.com/codex/cli) and run `codex login`.
+This is a supervised beta. Real-provider smoke runs have exercised parallel delegation, verified dependencies, and repair of a failed task without repeating verified work. The workspace displays live execution state rather than demo data.
 
-[Provider setup](./docs/user/install.md#providers) has the steps for each agent. [Install T3 Code](./docs/user/install.md) covers nightly builds, AppImage, WSL, and NixOS.
+Broad routing-quality and token-savings benchmarks remain unfinished, and every provider/model combination has not been tested end to end. Mobile graph inspection and controls are implemented but have not received a native-device walkthrough. Some Windows worktree and path-fixture tests also fail on the unchanged upstream base. Review agent changes and use normal Git checkpoints.
 
-## "Wait, what are you selling me?"
+## Keeping up with upstream
 
-Nothing. We built T3 Code because we wanted the best possible development experience with agents. We were inspired by existing solutions like the Codex desktop app, Conductor, Claude Desktop and Cursor Glass, but none met our bar.
+New T3 Code releases do not automatically merge into this fork. Bring upstream changes into your fork, resolve conflicts, run the relevant checks, and rebuild. Installing an official T3 Code update over a custom build replaces the custom features. Automatic fork updates would need a release channel that publishes builds of this fork.
 
-We wanted something performant, remote-ready, and truly open. If we ever go the wrong direction, we want you to have everything you need to fork the source code and build the tool that you want, under your own name and branding.
+## Attribution and license
 
-## Documentation
-
-- [Install and first run](./docs/user/install.md)
-- [Remote access from a phone or another machine](./docs/user/remote-access.md)
-- [Permission modes](./docs/user/permission-modes.md)
-- [Source control](./docs/user/source-control.md)
-- [Connect outside agents over MCP](./docs/user/outside-agents.md)
-- [FAQ](./docs/user/faq.md)
-
-[All docs](./docs/README.md) has the full list.
-
-## Contributing
-
-We have limited review capacity. Small, focused fixes are the most likely to be merged. Features need an approved discussion first.
-
-- Read [CONTRIBUTING.md](./CONTRIBUTING.md) before you report a bug or open a pull request.
-- Put feature requests in [Ideas](https://github.com/pingdotgg/t3code/discussions/categories/ideas).
-- Build from source with the [development runbook](./docs/operations/00_development.md#first-checkout). The [architecture overview](./docs/internals/01_architecture.md) explains how it works.
-- Get help in [Discord](https://discord.gg/jn4EGJjrvv).
-
-## License
-
-The source code in this repository is licensed under the [MIT License](./LICENSE).
-
-## Trademarks and forks
-
-The MIT license applies **only to the source code**. It does not grant any rights to T3 Tools, Inc.'s trademarks, branding, or trade dress, including the **T3 Code** name, wordmark, logos, and application icons.
-
-If you fork, redistribute, or build on T3 Code's source code:
-
-- **Use your own branding.** Replace the T3 Code name, wordmark, logos, and application icons in any public fork, redistributed build, website, package, or app store listing.
-- **Be explicitly clear that your project is unofficial.** Do not use the T3 Code name, wordmark, logo, or branding in your own projects without making it unmistakably clear that your project is unofficial and not affiliated with or endorsed by T3 Tools, Inc.
-
-Using our name, wordmark, logo, or branding in a way that suggests official status or affiliation is trademark infringement and unlawful. **Any project indicating or implying that it is an official version of T3 Code when it is not will be pursued to the full extent of the law.**
-
-See [TRADEMARK.md](./TRADEMARK.md) for the full trademark and branding policy.
+Based on the open-source T3 Code project maintained by T3 Tools and its contributors. The original source is [MIT licensed](LICENSE); see the upstream [trademark policy](TRADEMARK.md) for branding and distribution rules. This repository publishes source for experimentation and inspiration, not an official T3 Code release.

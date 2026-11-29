@@ -690,6 +690,39 @@ const childCase: McpToolUseCase = {
 };
 
 const decodeDeviceCase = Schema.decodeSync(Schema.fromJsonString(McpToolUseCase));
+it("the graph eval distinguishes planning, bounded dispatch and unverified dependencies", () => {
+  const base = buildBase(template, { model: "claude-sonnet-5-5", keepUserInstructions: false });
+  const sample = makeSample(childCase, base);
+  const task = {
+    text: "Inspect module",
+    prompt: "Read module",
+    acceptance: "Source evidence",
+    modelSelection: { instanceId: "claudeAgent", model: "worker" },
+    rationale: "Bounded read",
+    isolation: "shared",
+  };
+  expect(
+    t3Default(sample, "orchestration_plan", {
+      operation: {
+        action: "create",
+        planId: "graph",
+        maxConcurrent: 2,
+        maxAttempts: 2,
+        steps: [
+          { ...task, id: "a", dependsOn: [] },
+          { ...task, id: "b", dependsOn: [] },
+          { ...task, id: "c", dependsOn: ["a", "b"] },
+        ],
+      },
+    }),
+  ).toMatchObject({ readyStepIds: ["a", "b"], dispatched: [] });
+  expect(
+    t3Default(sample, "orchestration_plan", { operation: { action: "dispatch", planId: "graph" } }),
+  ).toHaveProperty("dispatched.length", 2);
+  expect(
+    t3Default(sample, "orchestration_plan", { operation: { action: "dispatch", planId: "graph" } }),
+  ).toMatchObject({ readyStepIds: [], dispatched: [] });
+});
 const browserCase = (id: string) =>
   NodeFS.readFileSync(new URL("./cases/browser-routing.ndjson", import.meta.url), "utf8")
     .trim()

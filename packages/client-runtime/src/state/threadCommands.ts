@@ -1,4 +1,9 @@
-import { CommandId, type ModelSelection, type ThreadId } from "@t3tools/contracts";
+import {
+  CommandId,
+  ORCHESTRATION_V2_WS_METHODS,
+  type ModelSelection,
+  type ThreadId,
+} from "@t3tools/contracts";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -233,6 +238,12 @@ export function createThreadEnvironmentAtoms<R, E>(
   ) =>
     mcpNoticeSignedInFamily(JSON.stringify([mcpSignInKey(environmentId, input), input.noticeAt]));
   const sent = {
+    controlTaskPlan: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:commands:thread:control-task-plan",
+      tag: ORCHESTRATION_V2_WS_METHODS.controlTaskPlan,
+      scheduler,
+      concurrency,
+    }),
     armTitleRegeneration: createEnvironmentCommand(runtime, {
       label: "environment-data:commands:thread:regenerate-title",
       execute: armTitleRegeneration,

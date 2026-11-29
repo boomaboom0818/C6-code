@@ -1,3 +1,4 @@
+import { withOrchestrationRequest } from "@t3tools/shared/orchestrationRequest";
 import { projectComposerContextForProvider } from "@t3tools/shared/composerContextReferences";
 import {
   MessageId,
@@ -467,7 +468,9 @@ export const layer: Layer.Layer<
                 text: withMessageSenderNote(
                   message,
                   projectComposerContextForProvider({
-                    text: message.text,
+                    text: run.requiresTaskGraph
+                      ? withOrchestrationRequest(message.text)
+                      : message.text,
                     records: message.context?.records ?? [],
                   }),
                 ),

@@ -3,6 +3,14 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./orchestrationTaskPlan": {
+      "types": "./src/orchestrationTaskPlan.ts",
+      "import": "./src/orchestrationTaskPlan.ts"
+    },
+    "./orchestrationRequest": {
+      "types": "./src/orchestrationRequest.ts",
+      "import": "./src/orchestrationRequest.ts"
+    },
     "./png": {
       "types": "./src/png.ts",
       "import": "./src/png.ts"

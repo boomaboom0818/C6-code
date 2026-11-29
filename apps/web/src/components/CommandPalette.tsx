@@ -79,6 +79,7 @@ import {
   RotateCcwIcon,
   SettingsIcon,
   MonitorIcon,
+  NetworkIcon,
   PinIcon,
   PinOffIcon,
   PlugIcon,
@@ -1625,6 +1626,30 @@ function OpenCommandPaletteDialog(props: {
       icon: <PullRequestGlyph.link className={ITEM_ICON_CLASS} />,
       run: async () => {
         useRightPanelStore.getState().open(threadRef, "pull-requests");
+      },
+    });
+  }
+
+  if (activeThread != null) {
+    const threadRef = scopeThreadRef(activeThread.environmentId, activeThread.id);
+    actionItems.push({
+      kind: "action",
+      value: "action:open-orchestration-workspace",
+      searchTerms: [
+        "orchestration",
+        "workspace",
+        "tasks",
+        "dependencies",
+        "subagents",
+        "parallel",
+        "routing",
+        "models",
+        "workers",
+      ],
+      title: gt("Open orchestration workspace"),
+      icon: <NetworkIcon className={ITEM_ICON_CLASS} />,
+      run: async () => {
+        useRightPanelStore.getState().open(threadRef, "orchestration");
       },
     });
   }

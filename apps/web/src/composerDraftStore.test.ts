@@ -1646,6 +1646,17 @@ describe("composerDraftStore modelSelection", () => {
     resetComposerDraftStore();
   });
 
+  it("keeps orchestration separate from user text and clears it for a manual model pick", () => {
+    const store = useComposerDraftStore.getState();
+    store.setPrompt(threadRef, "Inspect the retry logic.");
+    store.setOrchestrationRequested(threadRef, true);
+    expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.prompt).toBe("Inspect the retry logic.");
+    store.clearComposerContent(threadRef);
+    expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.orchestrationRequested).toBe(true);
+    store.setModelSelection(threadRef, modelSelection(CODEX_DRIVER, "gpt-5.4"), { explicit: true });
+    expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.orchestrationRequested).toBeUndefined();
+  });
+
   it("retains a pick matching cached state until the live shell confirms it", () => {
     const h = modelReconciliationHarness(TEST_ENVIRONMENT_ID, threadId, "cached");
     const pick = h.model();
