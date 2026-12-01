@@ -257,8 +257,9 @@ export function OrchestrationWorkspacePanel(props: {
               </p>
               <p className="text-xs">
                 <T>
-                  Choose Auto-route in the composer, then send your task. The coordinator records
-                  task boundaries, model choices, and acceptance checks before dispatching work.
+                  Choose Orchestrate in the composer model picker, then send your task. The selected
+                  model coordinates: it records task boundaries, model choices, and acceptance
+                  checks before dispatching work.
                 </T>
               </p>
             </div>

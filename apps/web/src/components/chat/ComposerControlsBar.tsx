@@ -247,33 +247,27 @@ export function ComposerControlsBar(props: {
           runtimeMode={compatibleRuntimeMode}
           runtimeModeOptions={compatibleRuntimeModeOptions}
           onRuntimeModeChange={handleRuntimeModeChange}
-          providers={
-            taskGraphsSupported ? providerInstanceEntries.map((entry) => entry.snapshot) : undefined
+          orchestrationEnabled={autoRouteEnabled}
+          onOrchestrationToggle={
+            taskGraphsSupported
+              ? () => {
+                  useComposerDraftStore
+                    .getState()
+                    .setOrchestrationRequested(props.composerDraftTarget, !autoRouteEnabled);
+                  if (autoRouteEnabled) return;
+                  // One coordinator owns the graph; multi-model sends would start several.
+                  onMultipleModelSelectionsChange(null);
+                  onPromptEdit(removeOrchestrationRequest);
+                  toastManager.add({
+                    type: "info",
+                    title: gt("Orchestration enabled"),
+                    description: gt(
+                      "The selected model will coordinate. Pick any model in this menu to change the coordinator.",
+                    ),
+                  });
+                }
+              : undefined
           }
-          autoRouteEnabled={autoRouteEnabled}
-          onAutoRouteSelect={(instanceId, model, rationale) => {
-            if (autoRouteEnabled) {
-              useComposerDraftStore
-                .getState()
-                .setOrchestrationRequested(props.composerDraftTarget, false);
-              onModelPickerOpenChange(false);
-              return;
-            }
-            onMultipleModelSelectionsChange(null);
-            onProviderModelSelect(instanceId, model);
-            onPromptEdit(removeOrchestrationRequest);
-            useComposerDraftStore
-              .getState()
-              .setOrchestrationRequested(props.composerDraftTarget, true);
-            onModelPickerOpenChange(false);
-            toastManager.add({
-              type: "info",
-              title: gt("Orchestration enabled"),
-              description: gt("Send your task to plan, route, and verify work. {rationale}", {
-                rationale,
-              }),
-            });
-          }}
         />
       }
       terminalOpen={terminalOpen}

@@ -2336,6 +2336,9 @@ export const layerWsRpc = (
                                   ? {}
                                   : { messageId: input.initialMessage.messageId }),
                                 text: input.initialMessage.text,
+                                ...(input.initialMessage.orchestrationRequested
+                                  ? { orchestrationRequested: true as const }
+                                  : {}),
                                 attachments: input.initialMessage.attachments,
                                 ...(input.initialMessage.context === undefined
                                   ? {}

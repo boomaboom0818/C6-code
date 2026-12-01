@@ -3451,16 +3451,9 @@ const composerDraftStore = create<ComposerDraftStoreState>()(
             ) {
               return state;
             }
-            const {
-              modelSelectionExplicit: _previousExplicit,
-              orchestrationRequested,
-              ...restBase
-            } = base;
+            const { modelSelectionExplicit: _previousExplicit, ...restBase } = base;
             const nextDraft: ComposerThreadDraftState = {
               ...restBase,
-              ...(opts?.explicit !== true && orchestrationRequested
-                ? { orchestrationRequested: true as const }
-                : {}),
               modelSelectionByProvider: nextMap,
               activeProvider: nextActiveProvider,
               ...(opts?.explicit === true ? { modelSelectionExplicit: true as const } : {}),

@@ -13,7 +13,7 @@ T3 Code supports running parallel agents—either spawned natively by a provider
 
 ## Automatically divide and route a task
 
-On web and desktop, choose **Auto-route** in the composer model picker, then send your task. The coordinator considers the enabled model catalog and records a task graph with model choices, routing reasons, dependencies and acceptance checks. Small requests can finish directly when delegation would add unnecessary work. Your draft stays unchanged. Orchestration remains enabled until you select a model manually or turn it off in the picker.
+On web and desktop, choose **Orchestrate** in the composer model picker, then send your task. Whichever model you have selected becomes the coordinator; pick any other model in the picker to change it. The coordinator considers the enabled model catalog and records a task graph with model choices, routing reasons, dependencies and acceptance checks. Small requests can finish directly when delegation would add unnecessary work. Your draft stays unchanged. Orchestration stays on until you turn it off in the picker.
 
 Open **Orchestration** in the thread's right panel to follow the graph. Planned tasks have no worker yet. A completed worker waits for the coordinator to verify its acceptance checks before dependent tasks can start. Inspect an attempt beside the main chat to see its conversation and outputs. On mobile, the graph appears in **Agents**.
 

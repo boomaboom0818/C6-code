@@ -1646,7 +1646,7 @@ describe("composerDraftStore modelSelection", () => {
     resetComposerDraftStore();
   });
 
-  it("keeps orchestration separate from user text and clears it for a manual model pick", () => {
+  it("keeps orchestration separate from user text and across a manual model pick", () => {
     const store = useComposerDraftStore.getState();
     store.setPrompt(threadRef, "Inspect the retry logic.");
     store.setOrchestrationRequested(threadRef, true);
@@ -1654,6 +1654,8 @@ describe("composerDraftStore modelSelection", () => {
     store.clearComposerContent(threadRef);
     expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.orchestrationRequested).toBe(true);
     store.setModelSelection(threadRef, modelSelection(CODEX_DRIVER, "gpt-5.4"), { explicit: true });
+    expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.orchestrationRequested).toBe(true);
+    store.setOrchestrationRequested(threadRef, false);
     expect(draftFor(threadId, TEST_ENVIRONMENT_ID)?.orchestrationRequested).toBeUndefined();
   });
 

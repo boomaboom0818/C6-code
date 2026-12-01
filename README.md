@@ -6,13 +6,13 @@ The goal is to give a coding task to a coordinator that discovers your available
 
 ## What this fork adds
 
-- **Auto-route mode:** enable it in the composer model picker and send a task. The coordinator sizes the work; trivial requests can finish directly.
+- **Orchestrate mode:** enable it in the composer model picker and send a task. The selected model, whichever you choose, coordinates; it sizes the work, and trivial requests can finish directly.
 - **Durable task graphs:** record task boundaries, real dependencies, model selections, routing reasons, and acceptance checks before dispatching workers.
 - **Bounded execution:** independent tasks can run concurrently. Dependencies require verified completion, and retries require a new repair or routing rationale within the recorded attempt budget.
 - **A native workspace:** inspect planned and dispatched tasks, running or blocked work, outputs, verification evidence, and attempt history beside the main conversation.
 - **Controls:** pause new dispatches, cancel active graph workers, and resume from the saved graph without repeating verified work.
 - **Catalog discovery:** consider enabled providers and their advertised models, including Codex, Claude, Grok, Antigravity, OpenCode, and configured local models. Model-family preferences are guidance, not an allowlist or benchmark ranking.
-- **Manual control:** ordinary model selection remains available and turns orchestration mode off.
+- **Manual control:** turn orchestration off in the model picker to send to the selected model directly.
 
 The implementation reuses T3 Code's existing delegation, permissions, worktrees, event persistence, and client runtime. Reported usage comes from providers; missing usage remains unknown. The fork does not claim measured token savings or universally optimal model choices.
 
@@ -27,7 +27,7 @@ vp i
 vp run dev --home-dir .t3
 ```
 
-Use the URL printed by the development runner. The explicit `.t3` home keeps development data separate from an installed T3 Code application's data. Configure your providers, choose **Auto-route**, and send a substantive task. Open **Orchestration** from the right panel's add menu or the command palette to follow it.
+Use the URL printed by the development runner. The explicit `.t3` home keeps development data separate from an installed T3 Code application's data. Configure your providers, pick a coordinator model, choose **Orchestrate**, and send a substantive task. Open **Orchestration** from the right panel's add menu or the command palette to follow it.
 
 See [subagents and automatic routing](docs/user/subagents.md), [provider guides](docs/README.md), and [development setup](docs/operations/00_development.md).
 
