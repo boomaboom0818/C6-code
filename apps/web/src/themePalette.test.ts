@@ -655,8 +655,8 @@ describe("context chip colors", () => {
 
   it("reads at 5:1 on the standard surfaces as index.css paints them", () => {
     const painted = {
-      light: ["#fcfcfc", "#ffffff", "#ebebed"],
-      dark: ["#000000", "#0a0a0a", "#111111", "#141414", "#1e1e1e"],
+      light: ["#f8f9fb", "#ffffff", "#e9edf3"],
+      dark: ["#0f1115", "#171a21", "#1f2430"],
     } as const;
     const properties = new Map<string, string>();
     vi.stubGlobal("window", { localStorage: { getItem: () => null } });
@@ -720,6 +720,22 @@ describe("context chip colors", () => {
       ).toBeGreaterThanOrEqual(5);
     }
     expect(toOklch(variables[contextChipColorVariable("file")])!.c).toBeGreaterThan(0.08);
+  });
+});
+
+describe("standard theme", () => {
+  it("is Cool Graphite in both appearances", () => {
+    const expected = {
+      light: { canvas: "#f8f9fb", text: "#181c24", accent: "#2457d6", focus: "#2457d6" },
+      dark: { canvas: "#0f1115", text: "#f0f3f8", accent: "#3369e8", focus: "#6094ff" },
+    } as const;
+    for (const appearance of ["light", "dark"] as const) {
+      const colors = getStandardThemeColors(appearance);
+      for (const role of ["canvas", "text", "accent", "focus"] as const) {
+        expect(asHex(colors[role]), `${appearance} ${role}`).toBe(expected[appearance][role]);
+      }
+      expect(asHex(colors.accentForeground)).toBe("#ffffff");
+    }
   });
 });
 
