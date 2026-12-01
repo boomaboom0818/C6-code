@@ -2402,7 +2402,7 @@ describe("OrchestratorMcpService provider resolution", () => {
       },
     ];
 
-    const capabilitiesWith = (search?: string, catalogMode?: "inventory") =>
+    const capabilitiesWith = (search?: string, providers = catalog, catalogMode?: "inventory") =>
       Effect.gen(function* () {
         const service = yield* OrchestratorMcpService.OrchestratorMcpService;
         return yield* service.capabilities(scope, {
@@ -2431,7 +2431,7 @@ describe("OrchestratorMcpService provider resolution", () => {
                     [opencodeInstanceId]: { hiddenModels: ["oc/m02"], modelOrder: ["oc/m12"] },
                   },
                 }),
-                providerRegistryLayer(catalog),
+                providerRegistryLayer(providers),
                 adapterRegistryLayer([codexInstanceId, opencodeInstanceId]),
                 Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
                 Layer.mock(SecretRequests.SecretRequests)({}),
@@ -2477,6 +2477,22 @@ describe("OrchestratorMcpService provider resolution", () => {
         }),
     );
 
+    it.effect("lists models for an instance named constructor", () =>
+      Effect.gen(function* () {
+        const named = [
+          {
+            ...catalog[0]!,
+            instanceId: ProviderInstanceId.make("constructor"),
+            models: [model("gpt-6")],
+          },
+        ];
+        assert.deepEqual(
+          listing(yield* capabilitiesWith(undefined, named)).map((entry) => entry.models),
+          [["gpt-6"]],
+        );
+      }),
+    );
+
     it.effect("search matches every word and caps each provider's matches", () =>
       Effect.gen(function* () {
         assert.deepEqual(listing(yield* capabilitiesWith("GPT 5")), [
@@ -2516,7 +2532,7 @@ describe("OrchestratorMcpService provider resolution", () => {
 
     it.effect("inventories every visible model without repeating option details", () =>
       Effect.gen(function* () {
-        const inventory = yield* capabilitiesWith(undefined, "inventory");
+        const inventory = yield* capabilitiesWith(undefined, catalog, "inventory");
         const codex = inventory.providers[0]!;
         const opencode = inventory.providers[1]!;
         assert.deepEqual(

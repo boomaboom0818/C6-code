@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 import {
   OrchestratorMcpDelegateTaskInput,
   OrchestratorMcpDelegateTaskResult,
+  OrchestratorMcpThreadImportInput,
   OrchestratorMcpThreadWaitResult,
   OrchestratorMcpTaskPlanInput,
 } from "./orchestratorMcp.ts";
@@ -14,6 +15,20 @@ const decodeThreadWaitResult = Schema.decodeUnknownSync(OrchestratorMcpThreadWai
 const decodeTaskPlan = Schema.decodeUnknownSync(OrchestratorMcpTaskPlanInput);
 
 describe("orchestrator MCP contracts", () => {
+  it("preserves Unicode whitespace in a thread import bundle's branch name", () => {
+    const schema = Schema.Struct({ bundle: OrchestratorMcpThreadImportInput.fields.bundle });
+    const request = {
+      bundle: {
+        attachmentId: "bundle",
+        branch: "\u00a0topic\u00a0",
+        tip: "a".repeat(40),
+        snapshot: "b".repeat(40),
+      },
+    };
+    expect(Schema.encodeSync(schema)(request)).toEqual(request);
+    expect(Schema.decodeSync(schema)(request)).toEqual(request);
+  });
+
   it("accepts OpenCode's nested JSON operation and enforces bounded graph policy", () => {
     const operation = {
       action: "create",
