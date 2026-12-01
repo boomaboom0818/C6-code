@@ -443,6 +443,10 @@
       "types": "./src/state/orchestrationWorkspace.ts",
       "default": "./src/state/orchestrationWorkspace.ts"
     },
+    "./state/orchestration-task-graph-layout": {
+      "types": "./src/state/orchestrationTaskGraphLayout.ts",
+      "default": "./src/state/orchestrationTaskGraphLayout.ts"
+    },
     "./state/thread-sort": {
       "types": "./src/state/threadSort.ts",
       "default": "./src/state/threadSort.ts"
