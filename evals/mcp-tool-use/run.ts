@@ -1516,11 +1516,19 @@ export const t3Default = (
             maxAttempts: operation.maxAttempts,
             revision: 1,
           },
-          steps: operation.steps.map(({ id, text, ...definition }) => ({
+          steps: operation.steps.map(({ id, text, routing: _routing, ...definition }) => ({
             id,
             text,
             status: "pending",
-            orchestration: { ...definition, attempts: [] },
+            orchestration: {
+              ...definition,
+              modelSelection: definition.modelSelection ?? {
+                instanceId: ProviderInstanceId.make(sample.base.codex ? "codex" : "claudeAgent"),
+                model: sample.base.model,
+              },
+              rationale: definition.rationale ?? "auto-routed",
+              attempts: [],
+            },
           })),
         };
         const problem = taskGraphProblem(plan.steps);

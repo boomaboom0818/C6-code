@@ -75,6 +75,10 @@ export type ResolvedProviderInstanceEnvironment = ReadonlyArray<
 export const ProviderUsageAccess = Schema.Literals(["allowed", "denied"]);
 export type ProviderUsageAccess = typeof ProviderUsageAccess.Type;
 
+/** Overrides the router's inferred billing model when choosing between quota pressure and token price. */
+export const ProviderBillingMode = Schema.Literals(["subscription", "metered"]);
+export type ProviderBillingMode = typeof ProviderBillingMode.Type;
+
 /** Drivers decode their own config; unknown-driver envelopes round-trip verbatim across versions. */
 export const ProviderInstanceConfig = Schema.Struct({
   driver: ProviderDriverKind,
@@ -83,6 +87,7 @@ export const ProviderInstanceConfig = Schema.Struct({
   environment: Schema.optionalKey(ProviderInstanceEnvironment),
   enabled: Schema.optionalKey(Schema.Boolean),
   usageAccess: Schema.optionalKey(ProviderUsageAccess),
+  billingMode: Schema.optionalKey(ProviderBillingMode),
   config: Schema.optionalKey(Schema.Unknown),
 });
 export type ProviderInstanceConfig = typeof ProviderInstanceConfig.Type;

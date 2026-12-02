@@ -35,6 +35,7 @@ import {
   ProviderOptionSelections,
 } from "./model.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import { ModelBenchmarkOverrides } from "./modelRouting.ts";
 import { ProjectScript, type ProjectMutation } from "./project.ts";
 import { DEFAULT_RUNTIME_MODE, RuntimeMode } from "./providerPolicy.ts";
 import { BrowserProfile, BrowserProfileId, DEFAULT_BROWSER_PROFILE_ID } from "./browserProfile.ts";
@@ -1679,6 +1680,9 @@ export const ServerSettings = Schema.Struct({
     Schema.withDecodingDefault(Effect.succeed({})),
   ),
 
+  /** User benchmark additions or overrides for automatic model routing; merged over the bundled dataset. */
+  modelBenchmarkOverrides: ForwardCompatibleOptional(ModelBenchmarkOverrides),
+
   /** Sent by the Usage tab with each summary request to this environment; edit in settings.json. Invalid values are ignored. */
   usageModelFilter: ForwardCompatibleOptional(UsageModelFilter),
   /** MCP servers T3 adds to every provider session, keyed by server name. */
@@ -2078,6 +2082,7 @@ export const ServerSettingsPatch = Schema.Struct({
   usageModelAliases: Schema.optionalKey(
     Schema.Record(TrimmedNonEmptyString, Schema.NullOr(TrimmedNonEmptyString)),
   ),
+  modelBenchmarkOverrides: Schema.optional(Schema.NullOr(ModelBenchmarkOverrides)),
   /**
    * Each entry replaces one server; `null` removes it. A sensitive variable
    * sent back with `valueRedacted` and no value keeps its stored secret.

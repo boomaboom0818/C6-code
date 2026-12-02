@@ -48,20 +48,7 @@ export const OrchestrationTaskPlanRef = Schema.Struct({
   planId: PlanId,
   stepId: TrimmedNonEmptyString,
 });
-export const OrchestrationTaskPlanMutation = Schema.Union([
-  Schema.Struct({
-    action: Schema.Literal("create"),
-    planId: PlanId,
-    maxConcurrent: OrchestrationTaskPlanPolicy.fields.maxConcurrent,
-    maxAttempts: OrchestrationTaskPlanPolicy.fields.maxAttempts,
-    steps: Schema.Array(
-      Schema.Struct({
-        id: TrimmedNonEmptyString,
-        text: Text(500),
-        ...OrchestrationTaskDefinition.fields,
-      }),
-    ).check(Schema.isMinLength(1), Schema.isMaxLength(24)),
-  }),
+export const OrchestrationTaskPlanNonCreateMutation = Schema.Union([
   Schema.Struct({
     action: Schema.Literal("verify"),
     ...OrchestrationTaskPlanRef.fields,
@@ -77,6 +64,23 @@ export const OrchestrationTaskPlanMutation = Schema.Union([
   }),
   Schema.Struct({ action: Schema.Literal("pause"), planId: PlanId }),
   Schema.Struct({ action: Schema.Literal("resume"), planId: PlanId }),
+]);
+
+export const OrchestrationTaskPlanMutation = Schema.Union([
+  Schema.Struct({
+    action: Schema.Literal("create"),
+    planId: PlanId,
+    maxConcurrent: OrchestrationTaskPlanPolicy.fields.maxConcurrent,
+    maxAttempts: OrchestrationTaskPlanPolicy.fields.maxAttempts,
+    steps: Schema.Array(
+      Schema.Struct({
+        id: TrimmedNonEmptyString,
+        text: Text(500),
+        ...OrchestrationTaskDefinition.fields,
+      }),
+    ).check(Schema.isMinLength(1), Schema.isMaxLength(24)),
+  }),
+  ...OrchestrationTaskPlanNonCreateMutation.members,
 ]);
 export type OrchestrationTaskPlanMutation = typeof OrchestrationTaskPlanMutation.Type;
 

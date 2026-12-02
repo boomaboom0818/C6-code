@@ -81,6 +81,14 @@ import {
   normalizeThreadPullRequestKey,
   visibleThreadPullRequests,
 } from "../sourceControl/threadPullRequests.ts";
+import { loadMergedBenchmarkDataset } from "../orchestration/routing/modelBenchmarks.ts";
+import {
+  collectHubUsageWindowsForProvider,
+  rankModelsForStep,
+  type RoutingCandidateInput,
+} from "../orchestration/routing/modelRouting.ts";
+import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
+import { createOverrideRateTable } from "../usage/usagePricing.ts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -1435,6 +1443,7 @@ const make = Effect.gen(function* () {
   const gitDriver = yield* GitVcsDriver.GitVcsDriver;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
+  const usageLimitSources = yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources);
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -2524,6 +2533,71 @@ const make = Effect.gen(function* () {
     return task;
   });
 
+  const rankModelsForCaller = Effect.fn("OrchestratorMcpService.rankModelsForCaller")(
+    function* (params: {
+      readonly requirement: Parameters<typeof rankModelsForStep>[0]["requirement"];
+      readonly providers: ReadonlyArray<ServerProvider>;
+      readonly parent:
+        | {
+            readonly thread: {
+              readonly projectId: ProjectId;
+              readonly modelSelection: ModelSelection;
+            };
+          }
+        | undefined;
+      readonly settings: Effect.Success<typeof serverSettings.getSettings>;
+      readonly orchestrationCapableInstanceIds: ReadonlySet<string>;
+    }) {
+      const hubSnapshots = Option.isSome(usageLimitSources)
+        ? yield* usageLimitSources.value.current.pipe(Effect.orElseSucceed(() => []))
+        : [];
+      const inherited = params.parent?.thread.modelSelection;
+      const candidates: Array<RoutingCandidateInput> = [];
+
+      for (const provider of params.providers) {
+        const enabledForCaller =
+          params.parent === undefined ||
+          resolveProjectProviderInstanceEnabled(
+            params.settings,
+            params.parent.thread.projectId,
+            provider.instanceId,
+          );
+        const constraints = providerConstraints(
+          enabledForCaller ? provider : { ...provider, enabled: false },
+          params.orchestrationCapableInstanceIds.has(provider.instanceId),
+        );
+        const instanceConfig = params.settings.providerInstances?.[provider.instanceId];
+        const extraUsageWindows = collectHubUsageWindowsForProvider(provider, hubSnapshots);
+
+        for (const model of provider.models) {
+          const isFavorite = (params.settings.favorites ?? []).some(
+            (favorite) =>
+              favorite.provider === provider.instanceId && favorite.model === model.slug,
+          );
+          candidates.push({
+            provider,
+            model,
+            ...(instanceConfig !== undefined ? { instanceConfig } : {}),
+            canRunChildTask: constraints.length === 0,
+            constraints,
+            isFavorite,
+            isInheritedProvider: inherited?.instanceId === provider.instanceId,
+            ...(extraUsageWindows.length > 0 ? { extraUsageWindows } : {}),
+          });
+        }
+      }
+
+      const nowMs = yield* Clock.currentTimeMillis;
+      return rankModelsForStep({
+        requirement: params.requirement,
+        candidates,
+        dataset: loadMergedBenchmarkDataset(params.settings.modelBenchmarkOverrides),
+        overrideRateTable: createOverrideRateTable(params.settings.usagePriceOverrides),
+        nowMs,
+      });
+    },
+  );
+
   const service: OrchestratorMcpServiceShape = OrchestratorMcpService.of({
     taskPlan: Effect.fn("OrchestratorMcpService.taskPlan")(function* (callerScope, input) {
       const { scope, parent } = yield* loadThreadCaller(callerScope, "orchestration_plan");
@@ -2593,12 +2667,69 @@ const make = Effect.gen(function* () {
             cwd,
           }).pipe(Effect.map((target) => target.modelSelection));
         if (operation.action === "create") {
-          const steps = yield* Effect.forEach(operation.steps, (step) =>
-            canonical(step.modelSelection).pipe(
-              Effect.map((modelSelection) => ({ ...step, modelSelection })),
+          const settings = yield* serverSettings.getSettings.pipe(
+            Effect.mapError(() =>
+              failure("orchestration_error", "Unable to read server settings."),
             ),
           );
-          yield* mutate({ ...operation, steps });
+          const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
+          const steps = yield* Effect.forEach(operation.steps, (step) =>
+            Effect.gen(function* () {
+              if (step.modelSelection !== undefined) {
+                if (step.rationale === undefined) {
+                  return yield* failure(
+                    "invalid_request",
+                    `Step "${step.id}" overrides modelSelection and must provide a rationale.`,
+                  );
+                }
+                const modelSelection = yield* canonical(step.modelSelection);
+                return {
+                  id: step.id,
+                  text: step.text,
+                  prompt: step.prompt,
+                  acceptance: step.acceptance,
+                  dependsOn: step.dependsOn,
+                  modelSelection,
+                  rationale: step.rationale,
+                  isolation: step.isolation,
+                };
+              }
+              const ranked = yield* rankModelsForCaller({
+                requirement: step.routing ?? { domain: "general", difficulty: "routine" },
+                providers,
+                parent,
+                settings,
+                orchestrationCapableInstanceIds,
+              });
+              if (ranked.recommended === null) {
+                return yield* failure(
+                  "invalid_request",
+                  `No eligible model available for step "${step.id}" (domain: ${ranked.domain}).`,
+                );
+              }
+              const modelSelection = yield* canonical({
+                instanceId: ranked.recommended.providerInstanceId,
+                model: ranked.recommended.model,
+              });
+              return {
+                id: step.id,
+                text: step.text,
+                prompt: step.prompt,
+                acceptance: step.acceptance,
+                dependsOn: step.dependsOn,
+                modelSelection,
+                rationale: step.rationale ?? ranked.recommended.reason,
+                isolation: step.isolation,
+              };
+            }),
+          );
+          yield* mutate({
+            action: "create",
+            planId: operation.planId,
+            maxConcurrent: operation.maxConcurrent,
+            maxAttempts: operation.maxAttempts,
+            steps,
+          });
         } else
           yield* mutate({
             ...operation,
@@ -3079,6 +3210,16 @@ const make = Effect.gen(function* () {
       );
       const inherited = parent?.thread.modelSelection;
       const searchTerms = input.search?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
+      const recommendations =
+        input.recommend !== undefined
+          ? yield* rankModelsForCaller({
+              requirement: input.recommend,
+              providers,
+              parent,
+              settings,
+              orchestrationCapableInstanceIds,
+            })
+          : undefined;
       return {
         parentThreadId: parent?.thread.id ?? null,
         inheritedProviderInstanceId: inherited?.instanceId ?? null,
@@ -3151,6 +3292,7 @@ const make = Effect.gen(function* () {
             constraints: [...constraints],
           };
         }),
+        ...(recommendations !== undefined ? { recommendations } : {}),
         features: {
           appOwnedSubagents: true,
           asyncPolling: true,

@@ -29,3 +29,10 @@ it("does not tell the coordinator to investigate before dispatching", () => {
   expect(request).not.toContain("Dispatch after locating scope");
   expect(request).toContain("Dispatch without investigating the scope yourself");
 });
+
+it("instructs the coordinator to use automatic benchmark-backed model routing", () => {
+  const request = withOrchestrationRequest("Implement a new chart view.");
+  expect(request).toContain("Automatic model routing is active on the server");
+  expect(request).toContain("omit modelSelection and provide routing: { domain, difficulty }");
+  expect(request).toContain("orchestrator_capabilities with recommend: { domain, difficulty }");
+});

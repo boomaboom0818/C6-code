@@ -408,6 +408,7 @@ export function applyServerSettingsPatch(
     sourceControlHosts: sourceControlHostsPatch,
     usagePriceOverrides: usagePriceOverridesPatch,
     usageModelAliases: usageModelAliasesPatch,
+    modelBenchmarkOverrides: modelBenchmarkOverridesPatch,
     mcpServers: mcpServersPatch,
     // Entry replacement: deepMerge would keep keys the client meant to clear.
     projectSettingsOverrides: projectSettingsOverridesPatch,
@@ -642,6 +643,12 @@ export function applyServerSettingsPatch(
             current.usageModelAliases,
             usageModelAliasesPatch,
           ),
+        }
+      : {}),
+    ...(modelBenchmarkOverridesPatch !== undefined
+      ? {
+          modelBenchmarkOverrides:
+            modelBenchmarkOverridesPatch === null ? undefined : modelBenchmarkOverridesPatch,
         }
       : {}),
     // Each server is replaced whole: deepMerge would mix a stdio and an http

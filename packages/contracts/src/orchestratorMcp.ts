@@ -2,10 +2,13 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import * as SchemaTransformation from "effect/SchemaTransformation";
 import {
-  OrchestrationTaskPlanMutation,
+  OrchestrationTaskDefinition,
+  OrchestrationTaskPlanNonCreateMutation,
+  OrchestrationTaskPlanPolicy,
   OrchestrationTaskPlanRef,
   OrchestrationTaskDetails,
 } from "./orchestrationTaskPlan.ts";
+import { ModelRoutingResult, ModelRoutingStepRequirement } from "./modelRouting.ts";
 
 import { AuthMcpClientAccess } from "./auth.ts";
 import {
@@ -265,8 +268,32 @@ export const OrchestratorMcpDelegateTaskResult = Schema.Struct({
 });
 export type OrchestratorMcpDelegateTaskResult = typeof OrchestratorMcpDelegateTaskResult.Type;
 
+const OrchestratorMcpTaskPlanCreateStep = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  text: TrimmedNonEmptyString.check(Schema.isMaxLength(500)),
+  prompt: OrchestrationTaskDefinition.fields.prompt,
+  acceptance: OrchestrationTaskDefinition.fields.acceptance,
+  dependsOn: OrchestrationTaskDefinition.fields.dependsOn,
+  /** Omit to let the server's routing algorithm pick the optimal model for `routing`. */
+  modelSelection: Schema.optional(ModelSelection),
+  /** Required when overriding `modelSelection`; auto-populated from the router when omitted. */
+  rationale: Schema.optional(OrchestrationTaskDefinition.fields.rationale),
+  routing: Schema.optional(ModelRoutingStepRequirement),
+  isolation: OrchestrationTaskDefinition.fields.isolation,
+});
+
 const OrchestratorMcpTaskPlanOperation = Schema.Union([
-  OrchestrationTaskPlanMutation,
+  Schema.Struct({
+    action: Schema.Literal("create"),
+    planId: OrchestrationTaskPlanRef.fields.planId,
+    maxConcurrent: OrchestrationTaskPlanPolicy.fields.maxConcurrent,
+    maxAttempts: OrchestrationTaskPlanPolicy.fields.maxAttempts,
+    steps: Schema.Array(OrchestratorMcpTaskPlanCreateStep).check(
+      Schema.isMinLength(1),
+      Schema.isMaxLength(24),
+    ),
+  }),
+  ...OrchestrationTaskPlanNonCreateMutation.members,
   Schema.Struct({
     action: Schema.Literal("read"),
     planId: OrchestrationTaskPlanRef.fields.planId,
@@ -711,6 +738,12 @@ export const OrchestratorMcpCapabilitiesInput = Schema.Struct({
       description: "Match model ids and labels. Replaces the short list.",
     }),
   ),
+  recommend: Schema.optional(
+    ModelRoutingStepRequirement.annotate({
+      description:
+        "Rank available models for a step domain and difficulty using benchmarks, prices, and current usage limits.",
+    }),
+  ),
 });
 export type OrchestratorMcpCapabilitiesInput = typeof OrchestratorMcpCapabilitiesInput.Type;
 
@@ -867,6 +900,7 @@ export const OrchestratorMcpCapabilitiesResult = Schema.Struct({
   runtimeMode: RuntimeMode,
   interactionMode: ProviderInteractionMode,
   providers: Schema.Array(OrchestratorMcpProviderCapability),
+  recommendations: Schema.optional(ModelRoutingResult),
   features: Schema.Struct({
     appOwnedSubagents: Schema.Boolean,
     asyncPolling: Schema.Boolean,

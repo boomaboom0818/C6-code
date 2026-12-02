@@ -1,0 +1,479 @@
+import * as DateTime from "effect/DateTime";
+import * as Schema from "effect/Schema";
+import { describe, expect, it } from "@effect/vitest";
+import {
+  IsoDateTime,
+  ModelBenchmarkDataset,
+  ProviderDriverKind,
+  ProviderInstanceId,
+  type ServerProvider,
+  type ServerProviderModel,
+} from "@t3tools/contracts";
+import { createOverrideRateTable } from "../../usage/usagePricing.ts";
+import { DEFAULT_MODEL_BENCHMARK_DATASET } from "./modelBenchmarks.ts";
+import {
+  canonicalizeModelId,
+  mergeBenchmarkDataset,
+  rankModelsForStep,
+  resolveBillingMode,
+  type RoutingCandidateInput,
+} from "./modelRouting.ts";
+
+const decodeBenchmarkDataset = Schema.decodeUnknownSync(ModelBenchmarkDataset);
+const NOW_MS = Date.parse("2026-12-01T12:00:00.000Z");
+const isoAtOffset = (offsetMs: number): IsoDateTime =>
+  IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(NOW_MS + offsetMs)));
+
+interface MakeProviderOptions {
+  readonly instanceId?: ProviderInstanceId;
+  readonly driver?: ProviderDriverKind;
+  readonly enabled?: boolean;
+  readonly auth?: ServerProvider["auth"];
+  readonly usageLimits?: ServerProvider["usageLimits"];
+}
+
+function makeProvider(options: MakeProviderOptions = {}): ServerProvider {
+  const driver = options.driver ?? ProviderDriverKind.make("codex");
+  return {
+    instanceId: options.instanceId ?? ProviderInstanceId.make(driver),
+    driver,
+    enabled: options.enabled ?? true,
+    installed: true,
+    version: null,
+    status: "ready",
+    auth: options.auth ?? { status: "authenticated", type: "oauth" },
+    checkedAt: isoAtOffset(0),
+    models: [],
+    slashCommands: [],
+    skills: [],
+    ...(options.usageLimits !== undefined ? { usageLimits: options.usageLimits } : {}),
+  };
+}
+
+function makeModel(
+  slug: string,
+  overrides: Partial<ServerProviderModel> = {},
+): ServerProviderModel {
+  return {
+    slug,
+    name: overrides.name ?? slug,
+    isCustom: false,
+    capabilities: null,
+    ...overrides,
+  };
+}
+
+function makeCandidate(
+  provider: ServerProvider,
+  model: ServerProviderModel,
+  overrides: Partial<RoutingCandidateInput> = {},
+): RoutingCandidateInput {
+  return {
+    provider,
+    model,
+    canRunChildTask: true,
+    constraints: [],
+    isFavorite: false,
+    isInheritedProvider: false,
+    ...overrides,
+  };
+}
+
+const SAMPLE_DATASET: ModelBenchmarkDataset = {
+  benchmarks: [
+    {
+      id: "swe-bench-pro",
+      name: "SWE-bench Pro",
+      domains: ["backend", "agentic-coding"],
+      metric: "% resolved",
+      higherIsBetter: true,
+      scaleMax: 100,
+      saturated: false,
+    },
+    {
+      id: "design-arena",
+      name: "Design Arena",
+      domains: ["visual-design", "frontend"],
+      metric: "Elo",
+      higherIsBetter: true,
+      saturated: false,
+    },
+    {
+      id: "creative-writing-v3",
+      name: "Creative Writing v3",
+      domains: ["writing"],
+      metric: "score",
+      higherIsBetter: true,
+      scaleMax: 100,
+      saturated: false,
+    },
+    {
+      id: "price-output-per-mtok",
+      name: "Output price",
+      domains: [],
+      metric: "USD per 1M output tokens",
+      higherIsBetter: false,
+    },
+  ],
+  scores: [
+    {
+      model: "gpt-6.2-sol",
+      benchmark: "swe-bench-pro",
+      score: 82,
+      sourceType: "independent",
+      reportedDate: "2026-11-20",
+    },
+    {
+      model: "claude-opus-5-5",
+      benchmark: "swe-bench-pro",
+      score: 79,
+      sourceType: "independent",
+      reportedDate: "2026-11-20",
+    },
+    {
+      model: "deepseek-v4.1-flash",
+      benchmark: "swe-bench-pro",
+      score: 58,
+      sourceType: "independent",
+      reportedDate: "2026-11-20",
+    },
+    {
+      model: "gemini-4-neon",
+      benchmark: "design-arena",
+      score: 1480,
+      sourceType: "leaderboard",
+      reportedDate: "2026-11-20",
+    },
+    {
+      model: "gpt-6.2-sol",
+      benchmark: "design-arena",
+      score: 1320,
+      sourceType: "leaderboard",
+      reportedDate: "2026-11-20",
+    },
+    {
+      model: "claude-opus-5-5",
+      benchmark: "creative-writing-v3",
+      score: 92,
+      sourceType: "independent",
+      reportedDate: "2026-11-20",
+    },
+    {
+      model: "gpt-6.2-sol",
+      benchmark: "creative-writing-v3",
+      score: 74,
+      sourceType: "independent",
+      reportedDate: "2026-11-20",
+    },
+    {
+      model: "deepseek-v4.1-flash",
+      benchmark: "price-output-per-mtok",
+      score: 0.4,
+      sourceType: "independent",
+      reportedDate: "2026-11-20",
+    },
+  ],
+};
+
+describe("modelRouting", () => {
+  it("resolves billing mode from per-instance override first, then auth/driver heuristic", () => {
+    const codexSub = makeProvider({ driver: ProviderDriverKind.make("codex") });
+    expect(resolveBillingMode(codexSub)).toBe("subscription");
+    expect(
+      resolveBillingMode(codexSub, {
+        driver: ProviderDriverKind.make("codex"),
+        billingMode: "metered",
+      }),
+    ).toBe("metered");
+
+    const claudeApiKey = makeProvider({
+      driver: ProviderDriverKind.make("claudeAgent"),
+      auth: { status: "authenticated", type: "apiKey" },
+    });
+    expect(resolveBillingMode(claudeApiKey)).toBe("metered");
+
+    const opencode = makeProvider({
+      driver: ProviderDriverKind.make("opencode"),
+      auth: { status: "authenticated" },
+    });
+    expect(resolveBillingMode(opencode)).toBe("metered");
+  });
+
+  it("canonicalizes prefixed, free, and future family models", () => {
+    const known = new Set(["deepseek-v4.1-flash", "claude-opus-5-5", "gpt-6.2-sol"]);
+    expect(canonicalizeModelId("opencode/deepseek-v4.1-flash-free", known)).toEqual({
+      canonicalId: "deepseek-v4.1-flash",
+      confidence: "measured",
+    });
+    expect(canonicalizeModelId("bitdeer/deepseek-ai/DeepSeek-V4.1-Flash-1017", known)).toEqual({
+      canonicalId: "deepseek-v4.1-flash",
+      confidence: "measured",
+    });
+    expect(canonicalizeModelId("claude-opus-6-0", known)).toEqual({
+      canonicalId: "claude-opus-5-5",
+      confidence: "inferred",
+    });
+    expect(canonicalizeModelId("brand-new-unknown-model", known)).toEqual({
+      canonicalId: null,
+      confidence: "none",
+    });
+  });
+
+  it("hard-filters disabled, legacy, zero-spend-cap, and exhausted models unless reset is imminent", () => {
+    const disabledProvider = makeProvider({
+      instanceId: ProviderInstanceId.make("disabled"),
+      enabled: false,
+    });
+    const exhaustedProvider = makeProvider({
+      instanceId: ProviderInstanceId.make("exhausted"),
+      usageLimits: {
+        checkedAt: isoAtOffset(0),
+        windows: [
+          {
+            id: "weekly",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 98,
+            resetsAt: isoAtOffset(4 * 60 * 60 * 1000),
+          },
+        ],
+      },
+    });
+    const imminentResetProvider = makeProvider({
+      instanceId: ProviderInstanceId.make("imminent"),
+      usageLimits: {
+        checkedAt: isoAtOffset(0),
+        windows: [
+          {
+            id: "session",
+            kind: "session",
+            label: "5h session",
+            usedPercent: 97,
+            resetsAt: isoAtOffset(5 * 60 * 1000),
+          },
+        ],
+      },
+    });
+
+    const result = rankModelsForStep({
+      requirement: { domain: "backend", difficulty: "hard" },
+      dataset: SAMPLE_DATASET,
+      nowMs: NOW_MS,
+      candidates: [
+        makeCandidate(disabledProvider, makeModel("gpt-6.2-sol"), {
+          canRunChildTask: false,
+          constraints: ["Provider instance is disabled."],
+        }),
+        makeCandidate(exhaustedProvider, makeModel("claude-opus-5-5")),
+        makeCandidate(imminentResetProvider, makeModel("claude-opus-5", { isLegacy: true })),
+        makeCandidate(imminentResetProvider, makeModel("gpt-6.2-sol")),
+      ],
+    });
+
+    expect(result.excluded).toHaveLength(3);
+    expect(result.ranked).toHaveLength(1);
+    expect(result.recommended?.providerInstanceId).toBe("imminent");
+    expect(result.recommended?.model).toBe("gpt-6.2-sol");
+  });
+
+  it("prefers relaxed subscription over heavily burned weekly subscription when both pass the capability gate", () => {
+    // 60% used on day 1 of a 7-day window -> high burn ratio (~4.2)
+    const heavyBurnCodex = makeProvider({
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      usageLimits: {
+        checkedAt: isoAtOffset(0),
+        windows: [
+          {
+            id: "weekly",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 60,
+            windowDurationMins: 10_080,
+            resetsAt: isoAtOffset(6 * 24 * 60 * 60 * 1000),
+          },
+        ],
+      },
+    });
+    // 60% used with 10 minutes left -> low burn ratio (~0.60)
+    const almostResetClaude = makeProvider({
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      driver: ProviderDriverKind.make("claudeAgent"),
+      usageLimits: {
+        checkedAt: isoAtOffset(0),
+        windows: [
+          {
+            id: "session",
+            kind: "session",
+            label: "5h session",
+            usedPercent: 60,
+            windowDurationMins: 300,
+            resetsAt: isoAtOffset(10 * 60 * 1000),
+          },
+        ],
+      },
+    });
+
+    const result = rankModelsForStep({
+      requirement: { domain: "backend", difficulty: "hard" },
+      dataset: SAMPLE_DATASET,
+      nowMs: NOW_MS,
+      candidates: [
+        makeCandidate(heavyBurnCodex, makeModel("gpt-6.2-sol")),
+        makeCandidate(almostResetClaude, makeModel("claude-opus-5-5")),
+      ],
+    });
+
+    expect(result.recommended?.model).toBe("claude-opus-5-5");
+    expect(result.ranked[0]!.quotaPressure!).toBeLessThan(result.ranked[1]!.quotaPressure!);
+  });
+
+  it("picks domain specialists for visual-design and writing tasks", () => {
+    const provider = makeProvider({ instanceId: ProviderInstanceId.make("antigravity") });
+
+    const designResult = rankModelsForStep({
+      requirement: { domain: "visual-design", difficulty: "hard" },
+      dataset: SAMPLE_DATASET,
+      nowMs: NOW_MS,
+      candidates: [
+        makeCandidate(provider, makeModel("gpt-6.2-sol")),
+        makeCandidate(provider, makeModel("gemini-4-neon")),
+      ],
+    });
+    expect(designResult.recommended?.model).toBe("gemini-4-neon");
+
+    const writingResult = rankModelsForStep({
+      requirement: { domain: "writing", difficulty: "hard" },
+      dataset: SAMPLE_DATASET,
+      nowMs: NOW_MS,
+      candidates: [
+        makeCandidate(provider, makeModel("gpt-6.2-sol")),
+        makeCandidate(provider, makeModel("claude-opus-5-5")),
+      ],
+    });
+    expect(writingResult.recommended?.model).toBe("claude-opus-5-5");
+  });
+
+  it("picks free or cheap metered models for mechanical tasks when they pass the gate", () => {
+    const opencode = makeProvider({
+      instanceId: ProviderInstanceId.make("opencode"),
+      driver: ProviderDriverKind.make("opencode"),
+      auth: { status: "authenticated" },
+    });
+    const codex = makeProvider({
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      usageLimits: {
+        checkedAt: isoAtOffset(0),
+        windows: [
+          {
+            id: "weekly",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 40,
+            windowDurationMins: 10_080,
+            resetsAt: isoAtOffset(5 * 24 * 60 * 60 * 1000),
+          },
+        ],
+      },
+    });
+
+    const overrideRateTable = createOverrideRateTable({
+      "gpt-6.2-sol": {
+        inputCostPerMillionTokens: 10,
+        outputCostPerMillionTokens: 30,
+      },
+    });
+
+    const result = rankModelsForStep({
+      requirement: { domain: "backend", difficulty: "mechanical" },
+      dataset: SAMPLE_DATASET,
+      overrideRateTable,
+      nowMs: NOW_MS,
+      candidates: [
+        makeCandidate(codex, makeModel("gpt-6.2-sol")),
+        makeCandidate(opencode, makeModel("opencode/deepseek-v4.1-flash-free")),
+      ],
+    });
+
+    expect(result.recommended?.model).toBe("opencode/deepseek-v4.1-flash-free");
+    expect(result.recommended?.effectiveCost).toBe(0);
+  });
+
+  it("adjusts capability with local verification history and supports config overrides for new models", () => {
+    const merged = mergeBenchmarkDataset(SAMPLE_DATASET, {
+      scores: [
+        {
+          model: "future-model-x",
+          benchmark: "swe-bench-pro",
+          score: 95,
+          sourceType: "independent",
+          reportedDate: "2026-12-01",
+        },
+      ],
+    });
+
+    const provider = makeProvider({ instanceId: ProviderInstanceId.make("codex") });
+    const withNewModel = rankModelsForStep({
+      requirement: { domain: "backend", difficulty: "hard" },
+      dataset: merged,
+      nowMs: NOW_MS,
+      candidates: [
+        makeCandidate(provider, makeModel("gpt-6.2-sol")),
+        makeCandidate(provider, makeModel("future-model-x")),
+      ],
+    });
+    expect(withNewModel.recommended?.model).toBe("future-model-x");
+
+    const afterLocalFailures = rankModelsForStep({
+      requirement: { domain: "backend", difficulty: "hard" },
+      dataset: merged,
+      nowMs: NOW_MS,
+      verificationHistory: [
+        { model: "future-model-x", domain: "backend", passed: false },
+        { model: "future-model-x", domain: "backend", passed: false },
+        { model: "future-model-x", domain: "backend", passed: false },
+        { model: "future-model-x", domain: "backend", passed: false },
+      ],
+      candidates: [
+        makeCandidate(provider, makeModel("gpt-6.2-sol")),
+        makeCandidate(provider, makeModel("future-model-x")),
+      ],
+    });
+    expect(afterLocalFailures.recommended?.model).toBe("gpt-6.2-sol");
+  });
+
+  it("validates the bundled default benchmark dataset against the schema and ranks real models across domains", () => {
+    const decoded = decodeBenchmarkDataset(DEFAULT_MODEL_BENCHMARK_DATASET);
+    expect(decoded.benchmarks.length).toBeGreaterThanOrEqual(100);
+    expect(decoded.scores.length).toBeGreaterThanOrEqual(2000);
+
+    const provider = makeProvider({ instanceId: ProviderInstanceId.make("codex") });
+    const candidates = [
+      makeCandidate(provider, makeModel("gpt-6.2-sol")),
+      makeCandidate(provider, makeModel("claude-opus-5-5")),
+      makeCandidate(provider, makeModel("gemini-4-neon")),
+      makeCandidate(provider, makeModel("grok-4.7")),
+      makeCandidate(provider, makeModel("deepseek-v4.1-flash")),
+    ];
+
+    for (const domain of [
+      "backend",
+      "math",
+      "physics",
+      "writing",
+      "visual-design",
+      "ml-research",
+    ]) {
+      const result = rankModelsForStep({
+        requirement: { domain, difficulty: "hard" },
+        dataset: decoded,
+        nowMs: NOW_MS,
+        candidates,
+      });
+      expect(result.recommended).not.toBeNull();
+      expect(result.recommended!.capabilityConfidence).toBe("measured");
+      expect(result.recommended!.benchmarkCount).toBeGreaterThan(0);
+    }
+  });
+});
