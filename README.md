@@ -9,12 +9,27 @@ The goal is to give a coding task to a coordinator that discovers your available
 - **Orchestrate mode:** enable it in the composer model picker and send a task. The selected model, whichever you choose, coordinates; it sizes the work, and trivial requests can finish directly.
 - **Durable task graphs:** record task boundaries, real dependencies, model selections, routing reasons, and acceptance checks before dispatching workers.
 - **Bounded execution:** independent tasks can run concurrently. Dependencies require verified completion, and retries require a new repair or routing rationale within the recorded attempt budget.
-- **A native workspace:** inspect planned and dispatched tasks, running or blocked work, outputs, verification evidence, and attempt history beside the main conversation.
+- **A native workspace:** inspect planned and dispatched tasks in a Graph or List view, track running or blocked work, and review outputs, verification evidence, and attempt history beside the main conversation.
 - **Controls:** pause new dispatches, cancel active graph workers, and resume from the saved graph without repeating verified work.
-- **Catalog discovery:** consider enabled providers and their advertised models, including Codex, Claude, Grok, Antigravity, OpenCode, and configured local models. Model-family preferences are guidance, not an allowlist or benchmark ranking.
+- **Catalog discovery and model routing:** discover enabled providers and advertised models (including Codex, Claude, Grok, Antigravity, OpenCode, and configured local models), rank eligible models automatically per step, or override with an explicit `modelSelection` and rationale.
 - **Manual control:** turn orchestration off in the model picker to send to the selected model directly.
 
 The implementation reuses T3 Code's existing delegation, permissions, worktrees, event persistence, and client runtime. Reported usage comes from providers; missing usage remains unknown. The fork does not claim measured token savings or universally optimal model choices.
+
+## Model routing
+
+The server includes a deterministic model ranker (`rankModelsForStep`) that scores enabled provider models for a step's `domain` and `difficulty` (`mechanical`, `routine`, or `hard`; defaults to `routine`):
+
+- **Inputs:** a bundled dataset of 199 benchmarks and 3,873 scores across 35 models and 26 domains (mergeable with `modelBenchmarkOverrides` in settings), live metered pricing (from the usage rate table, price overrides, or dataset fallback prices), current subscription usage windows (provider and hub snapshots), token verbosity and output speed metrics, thread verification pass/fail history, favorites, and the inherited provider. Steps can also specify `estimatedInputTokens`, `estimatedOutputTokens`, `requiredContextTokens`, `requireVision`, `preferFast`, and `includeLegacy`.
+- **Filtering:** excludes providers that cannot run child tasks, legacy models (unless `includeLegacy` is set), models that do not meet vision or `requiredContextTokens` requirements, providers with a `$0` spend cap, and models whose usage window is at or above `95%` without a reset within 15 minutes.
+- **Scoring and ranking:** normalizes domain benchmarks weighted by source type, saturation, and recency (falling back to general benchmarks at reduced weight when domain data is absent), then applies an empirical Bayes update from prior plan verification outcomes in the thread. Models must pass a difficulty-based capability gate (falling back to the highest-capability eligible model if none pass), and passing candidates are ordered by lowest effective cost—estimated USD step cost for metered models (free for `-free`/`:free` slugs) or verbosity-adjusted quota burn-rate pressure for subscription models, with a speed adjustment when `preferFast` or `mechanical` applies—breaking ties by capability score, favorites, inherited provider, and output speed. When a model advertises a reasoning/effort option, the router also recommends a difficulty-matched setting.
+- **Plan and discovery integration:** in `orchestration_plan` `operation.create`, omitting `modelSelection` and supplying a step's `routing` field (defaulting to `{ domain: "general", difficulty: "routine" }`) lets the server select the top-ranked model, attach recommended reasoning options, and fill `rationale`; providing an explicit `modelSelection` overrides the router and requires a `rationale`. Coordinators can inspect rankings ahead of time by calling `orchestrator_capabilities` with `recommend`.
+
+## UI updates
+
+- **Orchestration graph view:** the **Orchestration** right-panel tab defaults to a **Graph** view (alongside **List** view and **All** / **Planned** / **Dispatched** filters) that displays every task in the thread on one scrollable canvas—one band per plan ordered newest plan first, and newest tasks first within each dependency column. Orthogonal connectors route through the gaps between cards, and dependencies without a clear route render as dashed stubs with a tooltip.
+- **Cool Graphite default theme:** Cool Graphite is the default palette in both dark (`#0f1115` canvas, `#171a21` surfaces, `#f0f3f8` text, `#3369e8` accent, `#6094ff` focus) and light (`#f8f9fb` canvas, `#ffffff` surfaces, `#181c24` text, `#2457d6` accent and focus) appearances.
+- **Outline buttons:** outline buttons use a `2px` border (`border-2`) for clearer contrast against Cool Graphite surfaces.
 
 ## Try it from source
 
