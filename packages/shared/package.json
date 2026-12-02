@@ -710,6 +710,10 @@
     "./assistantInsights": {
       "types": "./src/assistantInsights.ts",
       "import": "./src/assistantInsights.ts"
+    },
+    "./t3Wordmark": {
+      "types": "./src/t3Wordmark.ts",
+      "import": "./src/t3Wordmark.ts"
     }
   },
   "scripts": {

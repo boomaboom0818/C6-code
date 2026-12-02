@@ -36,6 +36,6 @@ export function hostFreezeNotice(
               },
             ),
           )
-        : resolve(msg("T3 Code on {host} was too busy to answer.", { host: hostLabel })),
+        : resolve(msg("C6 Code on {host} was too busy to answer.", { host: hostLabel })),
   };
 }
