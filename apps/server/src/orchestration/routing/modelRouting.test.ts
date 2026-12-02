@@ -328,6 +328,49 @@ describe("modelRouting", () => {
     expect(result.ranked[0]!.quotaPressure!).toBeLessThan(result.ranked[1]!.quotaPressure!);
   });
 
+  it("does not discount a provider that reports no usage window", () => {
+    // 8% used two days into a weekly window -> clearly under pace.
+    const reportingClaude = makeProvider({
+      instanceId: ProviderInstanceId.make("claudeAgent"),
+      driver: ProviderDriverKind.make("claudeAgent"),
+      usageLimits: {
+        checkedAt: isoAtOffset(0),
+        windows: [
+          {
+            id: "weekly",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 8,
+            windowDurationMins: 10_080,
+            resetsAt: isoAtOffset(5 * 24 * 60 * 60 * 1000),
+          },
+        ],
+      },
+    });
+    const silentAntigravity = makeProvider({
+      instanceId: ProviderInstanceId.make("antigravity"),
+      driver: ProviderDriverKind.make("antigravity"),
+    });
+
+    const result = rankModelsForStep({
+      requirement: { domain: "backend", difficulty: "hard" },
+      dataset: SAMPLE_DATASET,
+      nowMs: NOW_MS,
+      candidates: [
+        makeCandidate(silentAntigravity, makeModel("claude-opus-5-5"), {
+          isFavorite: true,
+          isInheritedProvider: true,
+        }),
+        makeCandidate(reportingClaude, makeModel("claude-opus-5-5")),
+      ],
+    });
+
+    const silent = result.ranked.find((entry) => entry.providerInstanceId === "antigravity");
+    expect(silent?.billingMode).toBe("subscription");
+    expect(silent?.quotaPressure).toBe(1);
+    expect(result.recommended?.providerInstanceId).toBe("claudeAgent");
+  });
+
   it("picks domain specialists for visual-design and writing tasks", () => {
     const provider = makeProvider({ instanceId: ProviderInstanceId.make("antigravity") });
 
@@ -613,5 +656,151 @@ describe("modelRouting", () => {
       expect(result.recommended!.capabilityConfidence).toBe("measured");
       expect(result.recommended!.benchmarkCount).toBeGreaterThan(0);
     }
+  });
+
+  describe("effort levels", () => {
+    const effortModel = makeModel("alpha-1", {
+      capabilities: {
+        optionDescriptors: [
+          {
+            id: "effort",
+            label: "Effort",
+            type: "select",
+            role: "reasoning",
+            options: [
+              { id: "low", label: "Low" },
+              { id: "medium", label: "Medium", isDefault: true },
+              { id: "max", label: "Max" },
+            ],
+          },
+        ],
+      },
+    });
+
+    const effortDataset = (alpha: {
+      readonly low: number;
+      readonly medium: number;
+      readonly max: number;
+    }): ModelBenchmarkDataset => ({
+      benchmarks: ["bench-a", "bench-b"].map((id) => ({
+        id,
+        name: id,
+        domains: ["backend"],
+        metric: "% resolved",
+        higherIsBetter: true,
+        scaleMax: 100,
+      })),
+      scores: [
+        ...["bench-a", "bench-b"].flatMap((benchmark) => [
+          ...(["low", "medium", "max"] as const).map((effort) => ({
+            model: "alpha-1",
+            benchmark,
+            score: alpha[effort],
+            effort,
+            sourceType: "independent" as const,
+            reportedDate: "2026-11-01",
+          })),
+          ...[
+            ["peer-a", 70],
+            ["peer-b", 60],
+            ["peer-c", 50],
+          ].map(([model, score]) => ({
+            model: String(model),
+            benchmark,
+            score: Number(score),
+            sourceType: "independent" as const,
+            reportedDate: "2026-11-01",
+          })),
+        ]),
+        ...["alpha-1", "peer-a", "peer-b", "peer-c"].map((model) => ({
+          model,
+          benchmark: "aa-tokens-per-suite",
+          score: 100,
+          effort: "max" as const,
+          sourceType: "independent" as const,
+        })),
+      ],
+    });
+
+    const rank = (dataset: ModelBenchmarkDataset, difficulty: "mechanical" | "routine" | "hard") =>
+      rankModelsForStep({
+        requirement: { domain: "backend", difficulty },
+        dataset,
+        nowMs: NOW_MS,
+        candidates: [makeCandidate(makeProvider(), effortModel)],
+      });
+
+    it("runs a hard step below max effort when the data shows that level clears the bar", () => {
+      const result = rank(effortDataset({ low: 40, medium: 68, max: 70 }), "hard");
+
+      expect(result.ranked).toHaveLength(1);
+      expect(result.recommended?.recommendedOptions).toEqual([{ id: "effort", value: "medium" }]);
+      expect(result.recommended?.reason).toContain("medium effort, 2/2 measured at it");
+    });
+
+    it("keeps max effort for hard steps when lower effort measurably falls short", () => {
+      const dataset = effortDataset({ low: 30, medium: 45, max: 70 });
+
+      expect(rank(dataset, "hard").recommended?.recommendedOptions).toEqual([
+        { id: "effort", value: "max" },
+      ]);
+      expect(rank(dataset, "mechanical").recommended?.recommendedOptions).not.toEqual([
+        { id: "effort", value: "max" },
+      ]);
+    });
+
+    it("keeps hard steps within 2 points of the model's best effort but lets routine steps drop lower", () => {
+      const dataset = effortDataset({ low: 40, medium: 64, max: 70 });
+
+      expect(rank(dataset, "hard").recommended?.recommendedOptions).toEqual([
+        { id: "effort", value: "max" },
+      ]);
+      expect(rank(dataset, "routine").recommended?.recommendedOptions).toEqual([
+        { id: "effort", value: "medium" },
+      ]);
+    });
+
+    it("does not climb a chain of near-tied effort costs to the priciest level", () => {
+      const dataset: ModelBenchmarkDataset = {
+        ...effortDataset({ low: 60, medium: 64, max: 70 }),
+      };
+      const withHigh: ModelBenchmarkDataset = {
+        ...dataset,
+        scores: [
+          ...dataset.scores,
+          ...["bench-a", "bench-b"].map((benchmark) => ({
+            model: "alpha-1",
+            benchmark,
+            score: 67,
+            effort: "high" as const,
+            sourceType: "independent" as const,
+            reportedDate: "2026-11-01",
+          })),
+        ],
+      };
+      const fourLevels = makeModel("alpha-1", {
+        capabilities: {
+          optionDescriptors: [
+            {
+              id: "effort",
+              label: "Effort",
+              type: "select",
+              role: "reasoning",
+              options: ["max", "high", "medium", "low"].map((id) => ({ id, label: id })),
+            },
+          ],
+        },
+      });
+
+      const result = rankModelsForStep({
+        requirement: { domain: "backend", difficulty: "mechanical" },
+        dataset: withHigh,
+        nowMs: NOW_MS,
+        candidates: [makeCandidate(makeProvider(), fourLevels)],
+      });
+
+      // Neighbouring levels are within the cost tie band, but low and max are not.
+      expect(result.recommended?.recommendedOptions).toEqual([{ id: "effort", value: "medium" }]);
+    });
   });
 });

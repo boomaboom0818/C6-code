@@ -5,6 +5,7 @@ import type {
   ModelBenchmarkOverrides,
   ModelBenchmarkScore,
   ModelCapabilityConfidence,
+  ModelEffortLevel,
   ModelRoutingCandidate,
   ModelRoutingDifficulty,
   ModelRoutingExcludedCandidate,
@@ -94,8 +95,34 @@ const NEUTRAL_CAPABILITY_SCORE = 50;
 const BENCHMARK_PRIOR_WEIGHT = 1.5;
 const BAYESIAN_PRIOR_STRENGTH = 6;
 const UNKNOWN_METERED_COST_USD = 0.05;
-const DEFAULT_SUBSCRIPTION_PRESSURE = 0.35;
+// Pressure is used/elapsed, so 1.0 means on pace. An unreported quota must not look
+// healthier than a reported one, or silent providers undercut ones that show headroom.
+const UNKNOWN_QUOTA_PRESSURE = 1.0;
 const COST_TIE_EPSILON_USD = 0.005;
+const HARD_EFFORT_TOLERANCE = 2;
+
+const EFFORT_LEVEL_ORDER: ReadonlyArray<ModelEffortLevel> = [
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+];
+// Assumed share of max-effort output tokens. Published token counts are max-effort only;
+// a model's measured per-effort token rows replace this.
+const ASSUMED_EFFORT_TOKEN_SHARE: Record<ModelEffortLevel, number> = {
+  none: 0.1,
+  minimal: 0.15,
+  low: 0.25,
+  medium: 0.45,
+  high: 0.7,
+  xhigh: 0.85,
+  max: 1,
+};
+// How many benchmarks of a model's own effort data outweigh the cross-model average shift.
+const EFFORT_DELTA_PRIOR_BENCHMARKS = 2;
 
 export function resolveBillingMode(
   provider: ServerProvider,
@@ -241,21 +268,62 @@ function recencyWeight(reportedDate: string | undefined, nowMs: number): number 
   return Math.max(0.5, Math.min(1.0, decay));
 }
 
+interface NormalizedObservation {
+  readonly normalized: number;
+  readonly weight: number;
+}
+
+interface NormalizedBenchmarkEntry {
+  readonly benchmark: ModelBenchmarkDefinition;
+  /** Each model's representative run: most trusted source, best score on ties. */
+  readonly modelScores: ReadonlyMap<string, NormalizedObservation>;
+  readonly effortScores: ReadonlyMap<string, ReadonlyMap<ModelEffortLevel, NormalizedObservation>>;
+}
+
 interface NormalizedBenchmarkTable {
-  readonly byBenchmark: ReadonlyMap<
-    string,
-    {
-      readonly benchmark: ModelBenchmarkDefinition;
-      readonly modelScores: ReadonlyMap<
-        string,
-        { readonly normalized: number; readonly weight: number }
-      >;
-    }
-  >;
+  readonly byBenchmark: ReadonlyMap<string, NormalizedBenchmarkEntry>;
   readonly knownModels: ReadonlySet<string>;
   readonly fallbackOutputPricePerMTok: ReadonlyMap<string, number>;
   readonly outputTokensPerSecond: ReadonlyMap<string, number>;
   readonly verbosityMultiplier: ReadonlyMap<string, number>;
+  /** Effort level the model's verbosityMultiplier was measured at. */
+  readonly verbosityEffort: ReadonlyMap<string, ModelEffortLevel>;
+  readonly verbosityByEffort: ReadonlyMap<string, ReadonlyMap<ModelEffortLevel, number>>;
+  /** Mean normalized-score shift of running a model at an effort vs its representative run. */
+  readonly effortDeltas: ReadonlyMap<
+    string,
+    ReadonlyMap<ModelEffortLevel, { readonly mean: number; readonly samples: number }>
+  >;
+  readonly populationEffortDeltas: ReadonlyMap<ModelEffortLevel, number>;
+}
+
+function effortDeltaFor(
+  table: NormalizedBenchmarkTable,
+  modelKey: string,
+  level: ModelEffortLevel,
+): number | null {
+  const own = table.effortDeltas.get(modelKey)?.get(level);
+  if (!own) return null;
+  const population = table.populationEffortDeltas.get(level);
+  if (population === undefined) return own.mean;
+  return (
+    (own.samples * own.mean + EFFORT_DELTA_PRIOR_BENCHMARKS * population) /
+    (own.samples + EFFORT_DELTA_PRIOR_BENCHMARKS)
+  );
+}
+
+function verbosityAtEffort(
+  table: NormalizedBenchmarkTable,
+  modelKey: string,
+  level: ModelEffortLevel,
+): number {
+  const measured = table.verbosityByEffort.get(modelKey)?.get(level);
+  if (measured !== undefined) return measured;
+  const base = table.verbosityMultiplier.get(modelKey) ?? 1;
+  const baseEffort = table.verbosityEffort.get(modelKey) ?? "max";
+  const scaled =
+    (base * ASSUMED_EFFORT_TOKEN_SHARE[level]) / ASSUMED_EFFORT_TOKEN_SHARE[baseEffort];
+  return Math.round(Math.max(0.05, Math.min(4.0, scaled)) * 100) / 100;
 }
 
 const NON_CAPABILITY_META_BENCHMARKS = new Set<string>([
@@ -275,11 +343,27 @@ function buildNormalizedBenchmarks(
     benchmarkById.set(benchmark.id, benchmark);
   }
 
-  const rawByBenchmark = new Map<string, Map<string, { score: number; weight: number }>>();
+  type RawObservation = { score: number; weight: number };
+  const rawByBenchmark = new Map<string, Map<string, RawObservation>>();
+  const rawEffortByBenchmark = new Map<
+    string,
+    Map<string, Map<ModelEffortLevel, RawObservation>>
+  >();
   const knownModels = new Set<string>();
   const fallbackOutputPricePerMTok = new Map<string, number>();
   const outputTokensPerSecond = new Map<string, number>();
-  const rawTokensPerSuite = new Map<string, number>();
+  const rawTokensPerSuite = new Map<string, Map<ModelEffortLevel | "unknown", number>>();
+
+  // Prefer the higher-weight (independent/recent) entry; on a tie keep the better run.
+  const keepBetter = (
+    benchmark: ModelBenchmarkDefinition,
+    existing: RawObservation | undefined,
+    next: RawObservation,
+  ): boolean =>
+    !existing ||
+    next.weight > existing.weight ||
+    (next.weight === existing.weight &&
+      (benchmark.higherIsBetter ? next.score > existing.score : next.score < existing.score));
 
   for (const entry of dataset.scores) {
     const modelKey = entry.model.trim().toLowerCase();
@@ -297,7 +381,12 @@ function buildNormalizedBenchmarks(
     }
     if (entry.benchmark === "aa-tokens-per-suite") {
       if (entry.score > 0) {
-        rawTokensPerSuite.set(modelKey, entry.score);
+        let perEffort = rawTokensPerSuite.get(modelKey);
+        if (!perEffort) {
+          perEffort = new Map();
+          rawTokensPerSuite.set(modelKey, perEffort);
+        }
+        perEffort.set(entry.effort ?? "unknown", entry.score);
       }
       continue;
     }
@@ -306,44 +395,48 @@ function buildNormalizedBenchmarks(
     if (!benchmark || NON_CAPABILITY_META_BENCHMARKS.has(benchmark.id)) continue;
 
     knownModels.add(modelKey);
-    const weight =
-      SOURCE_TYPE_WEIGHT[entry.sourceType] *
-      (benchmark.saturated ? 0.35 : 1.0) *
-      recencyWeight(entry.reportedDate, nowMs);
+    const observation = {
+      score: entry.score,
+      weight:
+        SOURCE_TYPE_WEIGHT[entry.sourceType] *
+        (benchmark.saturated ? 0.35 : 1.0) *
+        recencyWeight(entry.reportedDate, nowMs),
+    };
 
     let perModel = rawByBenchmark.get(entry.benchmark);
     if (!perModel) {
       perModel = new Map();
       rawByBenchmark.set(entry.benchmark, perModel);
     }
+    if (keepBetter(benchmark, perModel.get(modelKey), observation)) {
+      perModel.set(modelKey, observation);
+    }
 
-    const existing = perModel.get(modelKey);
-    // Prefer higher-weight (independent/recent) entry; on tie keep the higher-performing run.
-    if (
-      !existing ||
-      weight > existing.weight ||
-      (weight === existing.weight &&
-        (benchmark.higherIsBetter ? entry.score > existing.score : entry.score < existing.score))
-    ) {
-      perModel.set(modelKey, { score: entry.score, weight });
+    if (entry.effort !== undefined) {
+      let perEffortModel = rawEffortByBenchmark.get(entry.benchmark);
+      if (!perEffortModel) {
+        perEffortModel = new Map();
+        rawEffortByBenchmark.set(entry.benchmark, perEffortModel);
+      }
+      let perLevel = perEffortModel.get(modelKey);
+      if (!perLevel) {
+        perLevel = new Map();
+        perEffortModel.set(modelKey, perLevel);
+      }
+      if (keepBetter(benchmark, perLevel.get(entry.effort), observation)) {
+        perLevel.set(entry.effort, observation);
+      }
     }
   }
 
-  const byBenchmark = new Map<
-    string,
-    {
-      readonly benchmark: ModelBenchmarkDefinition;
-      readonly modelScores: ReadonlyMap<
-        string,
-        { readonly normalized: number; readonly weight: number }
-      >;
-    }
-  >();
+  const byBenchmark = new Map<string, NormalizedBenchmarkEntry>();
 
   for (const [benchmarkId, perModel] of rawByBenchmark) {
     const benchmark = benchmarkById.get(benchmarkId);
     if (!benchmark || perModel.size === 0) continue;
 
+    // Cohort statistics use one representative run per model so models with many effort
+    // variants don't dominate the mean.
     const values = [...perModel.values()].map((item) => item.score);
     const cohortSize = values.length;
     // Benchmarks with very few evaluated models have weak cross-model comparability.
@@ -353,11 +446,7 @@ function buildNormalizedBenchmarks(
     const variance = values.reduce((sum, v) => sum + (v - mean) * (v - mean), 0) / cohortSize;
     const stdDev = Math.sqrt(variance);
 
-    const normalizedMap = new Map<
-      string,
-      { readonly normalized: number; readonly weight: number }
-    >();
-    for (const [modelKey, item] of perModel) {
+    const normalize = (item: RawObservation): NormalizedObservation => {
       const hasScale =
         benchmark.higherIsBetter &&
         typeof benchmark.scaleMax === "number" &&
@@ -386,23 +475,102 @@ function buildNormalizedBenchmarks(
         normalized = NEUTRAL_CAPABILITY_SCORE;
       }
 
-      normalizedMap.set(modelKey, {
+      return {
         normalized: Math.max(0, Math.min(100, normalized)),
         weight: item.weight * cohortWeight,
-      });
+      };
+    };
+
+    const modelScores = new Map<string, NormalizedObservation>();
+    for (const [modelKey, item] of perModel) {
+      modelScores.set(modelKey, normalize(item));
     }
 
-    byBenchmark.set(benchmarkId, { benchmark, modelScores: normalizedMap });
+    const effortScores = new Map<string, Map<ModelEffortLevel, NormalizedObservation>>();
+    for (const [modelKey, perLevel] of rawEffortByBenchmark.get(benchmarkId) ?? []) {
+      const normalizedLevels = new Map<ModelEffortLevel, NormalizedObservation>();
+      for (const [level, item] of perLevel) {
+        normalizedLevels.set(level, normalize(item));
+      }
+      effortScores.set(modelKey, normalizedLevels);
+    }
+
+    byBenchmark.set(benchmarkId, { benchmark, modelScores, effortScores });
+  }
+
+  const deltaSums = new Map<string, Map<ModelEffortLevel, { sum: number; samples: number }>>();
+  for (const entry of byBenchmark.values()) {
+    for (const [modelKey, perLevel] of entry.effortScores) {
+      const representative = entry.modelScores.get(modelKey);
+      if (!representative) continue;
+      let perModel = deltaSums.get(modelKey);
+      if (!perModel) {
+        perModel = new Map();
+        deltaSums.set(modelKey, perModel);
+      }
+      for (const [level, observation] of perLevel) {
+        const current = perModel.get(level) ?? { sum: 0, samples: 0 };
+        perModel.set(level, {
+          sum: current.sum + observation.normalized - representative.normalized,
+          samples: current.samples + 1,
+        });
+      }
+    }
+  }
+  const effortDeltas = new Map<
+    string,
+    Map<ModelEffortLevel, { readonly mean: number; readonly samples: number }>
+  >();
+  // Population shift averages per-model means so heavily benchmarked models don't dominate.
+  const populationSums = new Map<ModelEffortLevel, { sum: number; models: number }>();
+  for (const [modelKey, perLevel] of deltaSums) {
+    const means = new Map<ModelEffortLevel, { readonly mean: number; readonly samples: number }>();
+    for (const [level, { sum, samples }] of perLevel) {
+      const levelMean = sum / samples;
+      means.set(level, { mean: levelMean, samples });
+      const population = populationSums.get(level) ?? { sum: 0, models: 0 };
+      populationSums.set(level, { sum: population.sum + levelMean, models: population.models + 1 });
+    }
+    effortDeltas.set(modelKey, means);
+  }
+  const populationEffortDeltas = new Map<ModelEffortLevel, number>();
+  for (const [level, { sum, models }] of populationSums) {
+    populationEffortDeltas.set(level, sum / models);
   }
 
   const verbosityMultiplier = new Map<string, number>();
-  if (rawTokensPerSuite.size > 0) {
-    const sortedTokens = [...rawTokensPerSuite.values()].toSorted((a, b) => a - b);
+  const verbosityEffort = new Map<string, ModelEffortLevel>();
+  const verbosityByEffort = new Map<string, Map<ModelEffortLevel, number>>();
+  const representativeTokens = new Map<
+    string,
+    { readonly tokens: number; readonly effort: ModelEffortLevel | "unknown" }
+  >();
+  for (const [modelKey, perEffort] of rawTokensPerSuite) {
+    const highest = [...perEffort].toSorted(
+      ([left], [right]) =>
+        (right === "unknown" ? -1 : EFFORT_LEVEL_ORDER.indexOf(right)) -
+        (left === "unknown" ? -1 : EFFORT_LEVEL_ORDER.indexOf(left)),
+    )[0];
+    if (highest) representativeTokens.set(modelKey, { tokens: highest[1], effort: highest[0] });
+  }
+  if (representativeTokens.size > 0) {
+    const sortedTokens = [...representativeTokens.values()]
+      .map((item) => item.tokens)
+      .toSorted((a, b) => a - b);
     const medianTokens = sortedTokens[Math.floor(sortedTokens.length / 2)]!;
+    const multiplier = (tokens: number) =>
+      Math.round(Math.max(0.05, Math.min(4.0, tokens / medianTokens)) * 100) / 100;
     if (medianTokens > 0) {
-      for (const [modelKey, tokens] of rawTokensPerSuite) {
-        const mult = Math.max(0.35, Math.min(4.0, tokens / medianTokens));
-        verbosityMultiplier.set(modelKey, Math.round(mult * 100) / 100);
+      for (const [modelKey, { tokens, effort }] of representativeTokens) {
+        verbosityMultiplier.set(modelKey, Math.max(0.35, multiplier(tokens)));
+        if (effort !== "unknown") verbosityEffort.set(modelKey, effort);
+      }
+      for (const [modelKey, perEffort] of rawTokensPerSuite) {
+        const levels = new Map<ModelEffortLevel, number>();
+        for (const [effort, tokens] of perEffort) {
+          if (effort !== "unknown") levels.set(effort, multiplier(tokens));
+        }
+        if (levels.size > 0) verbosityByEffort.set(modelKey, levels);
       }
     }
   }
@@ -421,6 +589,10 @@ function buildNormalizedBenchmarks(
     fallbackOutputPricePerMTok,
     outputTokensPerSecond,
     verbosityMultiplier,
+    verbosityEffort,
+    verbosityByEffort,
+    effortDeltas,
+    populationEffortDeltas,
   };
 }
 
@@ -430,10 +602,13 @@ function computeModelDomainCapability(params: {
   readonly table: NormalizedBenchmarkTable;
   readonly aliases?: Readonly<Record<string, string>> | undefined;
   readonly verificationHistory?: ReadonlyArray<LocalVerificationOutcome> | undefined;
+  /** Scores the model at this effort, shifting runs without direct data by `delta`. */
+  readonly effort?: { readonly level: ModelEffortLevel; readonly delta: number } | undefined;
 }): {
   readonly score: number;
   readonly confidence: ModelCapabilityConfidence;
   readonly benchmarkCount: number;
+  readonly effortMeasuredCount: number;
 } {
   const { canonicalId, confidence } = canonicalizeModelId(
     params.modelId,
@@ -445,6 +620,7 @@ function computeModelDomainCapability(params: {
   let weightedSum = 0;
   let totalWeight = 0;
   let benchmarkCount = 0;
+  let effortMeasuredCount = 0;
 
   if (canonicalId !== null) {
     const collectForFilter = (predicate: (benchmark: ModelBenchmarkDefinition) => boolean) => {
@@ -452,8 +628,18 @@ function computeModelDomainCapability(params: {
         if (!predicate(entry.benchmark)) continue;
         const obs = entry.modelScores.get(canonicalId);
         if (!obs) continue;
-        weightedSum += obs.normalized * obs.weight;
-        totalWeight += obs.weight;
+        let { normalized, weight } = obs;
+        if (params.effort) {
+          const direct = entry.effortScores.get(canonicalId)?.get(params.effort.level);
+          if (direct) {
+            ({ normalized, weight } = direct);
+            effortMeasuredCount += 1;
+          } else {
+            normalized = Math.max(0, Math.min(100, normalized + params.effort.delta));
+          }
+        }
+        weightedSum += normalized * weight;
+        totalWeight += weight;
         benchmarkCount += 1;
       }
     };
@@ -537,6 +723,7 @@ function computeModelDomainCapability(params: {
     score: Math.round(baseScore * 10) / 10,
     confidence: effectiveConfidence,
     benchmarkCount,
+    effortMeasuredCount,
   };
 }
 
@@ -578,7 +765,7 @@ function evaluateUsageLimits(
   if (allWindows.length === 0) {
     return {
       exhaustedReason: null,
-      pressure: DEFAULT_SUBSCRIPTION_PRESSURE,
+      pressure: UNKNOWN_QUOTA_PRESSURE,
       summary: "no usage window reported",
     };
   }
@@ -727,61 +914,79 @@ export function extractVerificationHistory(
 
 const EFFORT_DESCRIPTOR_RE = /reasoning|effort|thought/i;
 
-function effortTierRank(choiceId: string): number | null {
-  const lower = choiceId.trim().toLowerCase();
-  if (lower === "none" || lower === "off" || lower === "disabled") return 0;
-  if (lower === "minimal" || lower === "min" || lower === "low") return 1;
+function effortLevelForOption(choiceId: string): ModelEffortLevel | null {
+  const lower = choiceId
+    .trim()
+    .toLowerCase()
+    .replaceAll(/[\s_-]/g, "");
+  if (lower === "none" || lower === "off" || lower === "disabled") return "none";
+  if (lower === "minimal" || lower === "min") return "minimal";
+  if (lower === "low") return "low";
   if (lower === "medium" || lower === "med" || lower === "standard" || lower === "default")
-    return 2;
-  if (lower === "high") return 3;
-  if (lower === "xhigh" || lower === "max" || lower === "ultrathink" || lower === "extra_high")
-    return 4;
+    return "medium";
+  if (lower === "high") return "high";
+  if (lower === "xhigh" || lower === "extrahigh") return "xhigh";
+  if (lower === "max" || lower === "ultrathink") return "max";
   return null;
 }
 
-/** Recommends a reasoning/effort option value matching step difficulty when the model advertises one. */
-function selectRecommendedOptions(
-  model: ServerProviderModel,
-  difficulty: ModelRoutingDifficulty,
-): ReadonlyArray<ProviderOptionSelection> | undefined {
-  const descriptors = model.capabilities?.optionDescriptors;
-  if (!descriptors || descriptors.length === 0) return undefined;
-
-  const reasoningDescriptor = descriptors.find(
-    (descriptor): descriptor is SelectProviderOptionDescriptor =>
-      descriptor.type === "select" &&
-      (descriptor.role === "reasoning" || EFFORT_DESCRIPTOR_RE.test(descriptor.id)),
-  );
-  if (!reasoningDescriptor || reasoningDescriptor.options.length === 0) return undefined;
-
-  const rankedChoices = reasoningDescriptor.options
-    .map((option) => ({ option, tier: effortTierRank(option.id) }))
-    .filter(
-      (entry): entry is { option: (typeof reasoningDescriptor.options)[number]; tier: number } =>
-        entry.tier !== null,
-    );
-
-  if (rankedChoices.length === 0) return undefined;
-
-  let chosen: (typeof reasoningDescriptor.options)[number] | undefined;
-  if (difficulty === "mechanical") {
-    const nonZero = rankedChoices
-      .filter((entry) => entry.tier >= 1)
-      .toSorted((a, b) => a.tier - b.tier);
-    chosen = nonZero[0]?.option ?? rankedChoices.toSorted((a, b) => a.tier - b.tier)[0]?.option;
-  } else if (difficulty === "routine") {
-    chosen =
-      rankedChoices.find((entry) => entry.tier === 2)?.option ??
-      reasoningDescriptor.options.find((option) => option.isDefault) ??
-      rankedChoices.toSorted((a, b) => a.tier - b.tier)[Math.floor(rankedChoices.length / 2)]
-        ?.option;
-  } else {
-    // hard: prefer high (3) or max/xhigh (4), picking the highest available tier.
-    chosen = rankedChoices.toSorted((a, b) => b.tier - a.tier)[0]?.option;
-  }
-
-  return chosen ? [{ id: reasoningDescriptor.id, value: chosen.id }] : undefined;
+interface EffortOption {
+  readonly descriptorId: string;
+  readonly optionId: string;
+  readonly level: ModelEffortLevel;
+  readonly isDefault: boolean;
 }
+
+/** The model's advertised reasoning/effort choices, lowest effort first. */
+function listEffortOptions(model: ServerProviderModel): ReadonlyArray<EffortOption> {
+  const descriptor = model.capabilities?.optionDescriptors?.find(
+    (candidate): candidate is SelectProviderOptionDescriptor =>
+      candidate.type === "select" &&
+      (candidate.role === "reasoning" || EFFORT_DESCRIPTOR_RE.test(candidate.id)),
+  );
+  if (!descriptor) return [];
+  return descriptor.options
+    .flatMap((option) => {
+      const level = effortLevelForOption(option.id);
+      return level === null
+        ? []
+        : [
+            {
+              descriptorId: descriptor.id,
+              optionId: option.id,
+              level,
+              isDefault: option.isDefault === true,
+            },
+          ];
+    })
+    .toSorted(
+      (left, right) =>
+        EFFORT_LEVEL_ORDER.indexOf(left.level) - EFFORT_LEVEL_ORDER.indexOf(right.level),
+    );
+}
+
+/** Difficulty rule used when there is no effort-level benchmark data for the model. */
+function ruleEffortOption(
+  options: ReadonlyArray<EffortOption>,
+  difficulty: ModelRoutingDifficulty,
+): EffortOption | undefined {
+  if (options.length === 0) return undefined;
+  if (difficulty === "mechanical") {
+    return options.find((option) => option.level !== "none") ?? options[0];
+  }
+  if (difficulty === "routine") {
+    return (
+      options.find((option) => option.level === "medium") ??
+      options.find((option) => option.isDefault) ??
+      options[Math.floor(options.length / 2)]
+    );
+  }
+  return options.at(-1);
+}
+
+const optionSelection = (option: EffortOption): ReadonlyArray<ProviderOptionSelection> => [
+  { id: option.descriptorId, value: option.optionId },
+];
 
 export function rankModelsForStep(input: RankModelsForStepInput): ModelRoutingResult {
   const nowMs = input.nowMs ?? DateTime.toEpochMillis(DateTime.nowUnsafe());
@@ -809,6 +1014,7 @@ export function rankModelsForStep(input: RankModelsForStepInput): ModelRoutingRe
     readonly outputTokensPerSecond?: number;
     readonly verbosityMultiplier?: number;
     readonly recommendedOptions?: ReadonlyArray<ProviderOptionSelection>;
+    readonly effortNote?: string;
     readonly effectiveCost: number;
     readonly costSummary: string;
     readonly isFavorite: boolean;
@@ -875,95 +1081,123 @@ export function rankModelsForStep(input: RankModelsForStepInput): ModelRoutingRe
     }
 
     const billingMode = resolveBillingMode(candidate.provider, candidate.instanceConfig);
-    const capability = computeModelDomainCapability({
-      modelId: candidate.model.slug,
-      domain,
-      table,
-      aliases: input.dataset.modelAliases,
-      verificationHistory: input.verificationHistory,
-    });
-
-    const verbosityMultiplier =
-      table.verbosityMultiplier.get(specKey) ??
-      (canonicalId ? table.verbosityMultiplier.get(canonicalId) : undefined);
-    const effectiveVerbosity = verbosityMultiplier ?? 1.0;
     const outputTokensPerSecond =
       table.outputTokensPerSecond.get(specKey) ??
       (canonicalId ? table.outputTokensPerSecond.get(canonicalId) : undefined);
-    const recommendedOptions = selectRecommendedOptions(candidate.model, difficulty);
+    const tokenKey = table.verbosityMultiplier.has(specKey) ? specKey : (canonicalId ?? specKey);
+    const modelVerbosity = table.verbosityMultiplier.get(tokenKey);
 
-    let effectiveCost: number;
-    let estimatedCostUsd: number | undefined;
-    let quotaPressure: number | undefined;
-    let costSummary: string;
+    // Each effort level with benchmark data for this model is ranked as its own variant;
+    // without such data, the difficulty rule picks one level.
+    const effortOptions = listEffortOptions(candidate.model);
+    const measuredVariants =
+      canonicalId === null
+        ? []
+        : effortOptions.flatMap((option) => {
+            const delta = effortDeltaFor(table, canonicalId, option.level);
+            return delta === null
+              ? []
+              : [{ option, delta, verbosity: verbosityAtEffort(table, tokenKey, option.level) }];
+          });
+    const variants: ReadonlyArray<{
+      readonly option: EffortOption | undefined;
+      readonly delta?: number;
+      readonly verbosity: number | undefined;
+    }> =
+      measuredVariants.length > 0
+        ? measuredVariants
+        : [{ option: ruleEffortOption(effortOptions, difficulty), verbosity: modelVerbosity }];
 
-    if (billingMode === "subscription") {
-      // Scale subscription quota pressure modestly by verbosity so verbose reasoning models
-      // reflect their higher quota consumption per completed step.
-      const verbosityAdjustedPressure =
-        Math.round(quota.pressure * Math.pow(effectiveVerbosity, 0.5) * 100) / 100;
-      quotaPressure = verbosityAdjustedPressure;
-      effectiveCost =
-        Math.round(0.02 * Math.pow(Math.max(0.05, verbosityAdjustedPressure), 1.5) * 10_000) /
-        10_000;
-      const verbosityTag =
-        verbosityMultiplier !== undefined && Math.abs(verbosityMultiplier - 1) >= 0.15
-          ? `, ${verbosityMultiplier.toFixed(1)}x tokens`
-          : "";
-      costSummary = `subscription (${quota.summary}, pressure ${verbosityAdjustedPressure.toFixed(2)}${verbosityTag})`;
-    } else {
-      const adjustedOutputTokens = Math.round(estimatedOutputTokens * effectiveVerbosity);
-      const priced = estimateMeteredStepCostUsd({
+    for (const variant of variants) {
+      const capability = computeModelDomainCapability({
         modelId: candidate.model.slug,
-        inputTokens: estimatedInputTokens,
-        outputTokens: adjustedOutputTokens,
-        overrideRateTable: input.overrideRateTable,
-        rateTable: input.rateTable,
-        fallbackOutputPricePerMTok: table.fallbackOutputPricePerMTok,
+        domain,
+        table,
+        aliases: input.dataset.modelAliases,
+        verificationHistory: input.verificationHistory,
+        effort:
+          variant.option && variant.delta !== undefined
+            ? { level: variant.option.level, delta: variant.delta }
+            : undefined,
       });
-      estimatedCostUsd = priced.costUsd;
-      effectiveCost = priced.costUsd ?? UNKNOWN_METERED_COST_USD;
+      const verbosityMultiplier = variant.verbosity;
+      const effectiveVerbosity = verbosityMultiplier ?? 1.0;
       const verbosityTag =
         verbosityMultiplier !== undefined && Math.abs(verbosityMultiplier - 1) >= 0.15
           ? `, ${verbosityMultiplier.toFixed(1)}x tokens`
           : "";
-      costSummary = priced.isFree
-        ? "free tier ($0)"
-        : priced.costUsd !== undefined
-          ? `metered (~$${priced.costUsd.toFixed(3)}/step${verbosityTag})`
-          : "metered (price unknown)";
-    }
 
-    // Apply a small speed preference discount when latency matters and speed is known.
-    if (
-      preferFast &&
-      outputTokensPerSecond !== undefined &&
-      outputTokensPerSecond > 0 &&
-      effectiveCost > 0
-    ) {
-      const speedFactor = Math.max(0.85, Math.min(1.15, 80 / outputTokensPerSecond));
-      effectiveCost = Math.round(effectiveCost * speedFactor * 10_000) / 10_000;
-    }
+      let effectiveCost: number;
+      let estimatedCostUsd: number | undefined;
+      let quotaPressure: number | undefined;
+      let costSummary: string;
 
-    eligible.push({
-      providerInstanceId: candidate.provider.instanceId,
-      driverKind: candidate.provider.driver,
-      model: candidate.model.slug,
-      ...(candidate.model.name !== candidate.model.slug ? { label: candidate.model.name } : {}),
-      capabilityScore: capability.score,
-      capabilityConfidence: capability.confidence,
-      benchmarkCount: capability.benchmarkCount,
-      billingMode,
-      ...(estimatedCostUsd !== undefined ? { estimatedCostUsd } : {}),
-      ...(quotaPressure !== undefined ? { quotaPressure } : {}),
-      ...(outputTokensPerSecond !== undefined ? { outputTokensPerSecond } : {}),
-      ...(verbosityMultiplier !== undefined ? { verbosityMultiplier } : {}),
-      ...(recommendedOptions !== undefined ? { recommendedOptions } : {}),
-      effectiveCost,
-      costSummary,
-      isFavorite: candidate.isFavorite,
-      isInheritedProvider: candidate.isInheritedProvider,
-    });
+      if (billingMode === "subscription") {
+        // Scale subscription quota pressure modestly by verbosity so verbose reasoning models
+        // reflect their higher quota consumption per completed step.
+        const verbosityAdjustedPressure =
+          Math.round(quota.pressure * Math.pow(effectiveVerbosity, 0.5) * 100) / 100;
+        quotaPressure = verbosityAdjustedPressure;
+        effectiveCost =
+          Math.round(0.02 * Math.pow(Math.max(0.05, verbosityAdjustedPressure), 1.5) * 10_000) /
+          10_000;
+        costSummary = `subscription (${quota.summary}, pressure ${verbosityAdjustedPressure.toFixed(2)}${verbosityTag})`;
+      } else {
+        const priced = estimateMeteredStepCostUsd({
+          modelId: candidate.model.slug,
+          inputTokens: estimatedInputTokens,
+          outputTokens: Math.round(estimatedOutputTokens * effectiveVerbosity),
+          overrideRateTable: input.overrideRateTable,
+          rateTable: input.rateTable,
+          fallbackOutputPricePerMTok: table.fallbackOutputPricePerMTok,
+        });
+        estimatedCostUsd = priced.costUsd;
+        effectiveCost = priced.costUsd ?? UNKNOWN_METERED_COST_USD;
+        costSummary = priced.isFree
+          ? "free tier ($0)"
+          : priced.costUsd !== undefined
+            ? `metered (~$${priced.costUsd.toFixed(3)}/step${verbosityTag})`
+            : "metered (price unknown)";
+      }
+
+      // Apply a small speed preference discount when latency matters and speed is known.
+      if (
+        preferFast &&
+        outputTokensPerSecond !== undefined &&
+        outputTokensPerSecond > 0 &&
+        effectiveCost > 0
+      ) {
+        const speedFactor = Math.max(0.85, Math.min(1.15, 80 / outputTokensPerSecond));
+        effectiveCost = Math.round(effectiveCost * speedFactor * 10_000) / 10_000;
+      }
+
+      const effortNote = variant.option
+        ? variant.delta !== undefined
+          ? `${variant.option.level} effort, ${capability.effortMeasuredCount}/${capability.benchmarkCount} measured at it`
+          : `${variant.option.level} effort by difficulty`
+        : undefined;
+
+      eligible.push({
+        providerInstanceId: candidate.provider.instanceId,
+        driverKind: candidate.provider.driver,
+        model: candidate.model.slug,
+        ...(candidate.model.name !== candidate.model.slug ? { label: candidate.model.name } : {}),
+        capabilityScore: capability.score,
+        capabilityConfidence: capability.confidence,
+        benchmarkCount: capability.benchmarkCount,
+        billingMode,
+        ...(estimatedCostUsd !== undefined ? { estimatedCostUsd } : {}),
+        ...(quotaPressure !== undefined ? { quotaPressure } : {}),
+        ...(outputTokensPerSecond !== undefined ? { outputTokensPerSecond } : {}),
+        ...(verbosityMultiplier !== undefined ? { verbosityMultiplier } : {}),
+        ...(variant.option ? { recommendedOptions: optionSelection(variant.option) } : {}),
+        ...(effortNote !== undefined ? { effortNote } : {}),
+        effectiveCost,
+        costSummary,
+        isFavorite: candidate.isFavorite,
+        isInheritedProvider: candidate.isInheritedProvider,
+      });
+    }
   }
 
   if (eligible.length === 0) {
@@ -985,11 +1219,30 @@ export function rankModelsForStep(input: RankModelsForStepInput): ModelRoutingRe
     (item) => item.capabilityConfidence === "measured" && item.benchmarkCount >= 2,
   );
 
+  const modelKey = (item: (typeof eligible)[number]) =>
+    `${item.providerInstanceId}\u0000${item.model}`;
+  const bestEffortCapability = new Map<string, number>();
+  for (const item of eligible) {
+    const key = modelKey(item);
+    bestEffortCapability.set(
+      key,
+      Math.max(bestEffortCapability.get(key) ?? -Infinity, item.capabilityScore),
+    );
+  }
+
   const passesGate = (item: (typeof eligible)[number]): boolean => {
     if (difficulty === "hard") {
       if (hasBenchmarkedCandidate && item.capabilityConfidence === "none") return false;
       if (hasMeasuredCandidate && item.capabilityConfidence !== "measured") return false;
       if (hasMultiBenchmarkMeasured && item.benchmarkCount < 2) return false;
+      // Cheaper models may trail the best by 10 points, but a model's own lower effort
+      // must score nearly the same: on hard steps its misses tend to pass acceptance checks.
+      if (
+        item.capabilityScore <
+        bestEffortCapability.get(modelKey(item))! - HARD_EFFORT_TOLERANCE
+      ) {
+        return false;
+      }
       return item.capabilityScore >= Math.max(52, bestCapability - 10);
     }
     if (difficulty === "routine") {
@@ -1007,45 +1260,54 @@ export function rankModelsForStep(input: RankModelsForStepInput): ModelRoutingRe
   const anyPassed = withGate.some((item) => item.passedCapabilityGate);
   const fallbackUsed = !anyPassed;
 
-  const sorted = withGate.toSorted((left, right) => {
-    if (left.passedCapabilityGate !== right.passedCapabilityGate) {
-      return left.passedCapabilityGate ? -1 : 1;
-    }
-
-    if (anyPassed && left.passedCapabilityGate) {
-      const costDiff = left.effectiveCost - right.effectiveCost;
-      if (Math.abs(costDiff) > COST_TIE_EPSILON_USD) {
-        return costDiff;
-      }
-    }
-
-    // Either both failed gate (fallback: pick strongest) or costs are tied: prefer higher capability.
-    if (Math.abs(left.capabilityScore - right.capabilityScore) > 0.5) {
-      return right.capabilityScore - left.capabilityScore;
-    }
-
-    if (left.isFavorite !== right.isFavorite) {
-      return left.isFavorite ? -1 : 1;
-    }
-
+  // Fixed buckets keep tie-breaks transitive; "within 0.5" style thresholds are not.
+  const preferStronger = (left: (typeof withGate)[number], right: (typeof withGate)[number]) => {
+    const capabilityCmp =
+      Math.round(right.capabilityScore * 2) - Math.round(left.capabilityScore * 2);
+    if (capabilityCmp !== 0) return capabilityCmp;
+    if (left.isFavorite !== right.isFavorite) return left.isFavorite ? -1 : 1;
     if (left.isInheritedProvider !== right.isInheritedProvider) {
       return left.isInheritedProvider ? -1 : 1;
     }
-
-    if (
-      left.outputTokensPerSecond !== undefined &&
-      right.outputTokensPerSecond !== undefined &&
-      Math.abs(left.outputTokensPerSecond - right.outputTokensPerSecond) > 10
-    ) {
-      return right.outputTokensPerSecond - left.outputTokensPerSecond;
-    }
-
+    const speedCmp =
+      Math.round((right.outputTokensPerSecond ?? 0) / 10) -
+      Math.round((left.outputTokensPerSecond ?? 0) / 10);
+    if (speedCmp !== 0) return speedCmp;
     const providerCmp = left.providerInstanceId.localeCompare(right.providerInstanceId);
     if (providerCmp !== 0) return providerCmp;
-    return left.model.localeCompare(right.model);
+    const modelCmp = left.model.localeCompare(right.model);
+    if (modelCmp !== 0) return modelCmp;
+    return left.effectiveCost - right.effectiveCost;
+  };
+
+  // Cheapest first, but anything within COST_TIE_EPSILON_USD of the cheapest remaining
+  // candidate competes on strength. A pairwise epsilon comparator is not transitive, and
+  // effort variants form chains of near-ties that it would walk up to the priciest level.
+  const passedByCost: Array<(typeof withGate)[number]> = [];
+  const remaining = withGate.filter((item) => item.passedCapabilityGate);
+  while (remaining.length > 0) {
+    const cheapest = Math.min(...remaining.map((item) => item.effectiveCost));
+    const pick = remaining
+      .filter((item) => item.effectiveCost - cheapest <= COST_TIE_EPSILON_USD)
+      .toSorted(preferStronger)[0]!;
+    passedByCost.push(pick);
+    remaining.splice(remaining.indexOf(pick), 1);
+  }
+  const sorted = [
+    ...passedByCost,
+    ...withGate.filter((item) => !item.passedCapabilityGate).toSorted(preferStronger),
+  ];
+
+  // The sort already orders each model's effort variants, so its first one is its best.
+  const seenModels = new Set<string>();
+  const bestVariants = sorted.filter((item) => {
+    const key = modelKey(item);
+    if (seenModels.has(key)) return false;
+    seenModels.add(key);
+    return true;
   });
 
-  const ranked: Array<ModelRoutingCandidate> = sorted.map((item) => {
+  const ranked: Array<ModelRoutingCandidate> = bestVariants.map((item) => {
     const gateNote = item.passedCapabilityGate
       ? `passes ${difficulty}`
       : `below ${difficulty} gate`;
@@ -1062,7 +1324,8 @@ export function rankModelsForStep(input: RankModelsForStepInput): ModelRoutingRe
     if (item.isFavorite) tieNotes.push("favorite");
     if (item.isInheritedProvider) tieNotes.push("same provider");
 
-    const reason = `${gateNote} (${domain} ${item.capabilityScore.toFixed(1)}, ${confNote}); ${item.costSummary}${tieNotes.length > 0 ? `; ${tieNotes.join(", ")}` : ""}`;
+    const effortPart = item.effortNote !== undefined ? `; ${item.effortNote}` : "";
+    const reason = `${gateNote} (${domain} ${item.capabilityScore.toFixed(1)}, ${confNote})${effortPart}; ${item.costSummary}${tieNotes.length > 0 ? `; ${tieNotes.join(", ")}` : ""}`;
 
     return {
       providerInstanceId: item.providerInstanceId,

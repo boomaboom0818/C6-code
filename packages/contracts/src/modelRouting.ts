@@ -28,11 +28,24 @@ export const ModelBenchmarkDefinition = Schema.Struct({
 });
 export type ModelBenchmarkDefinition = typeof ModelBenchmarkDefinition.Type;
 
+export const ModelEffortLevel = Schema.Literals([
+  "none",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+]);
+export type ModelEffortLevel = typeof ModelEffortLevel.Type;
+
 export const ModelBenchmarkScore = Schema.Struct({
   model: TrimmedNonEmptyString,
   benchmark: TrimmedNonEmptyString,
   score: FiniteNumber,
   setting: Schema.optional(Schema.String),
+  /** Reasoning effort the score was measured at; omit when the source doesn't say. */
+  effort: Schema.optional(ModelEffortLevel),
   sourceType: ModelBenchmarkSourceType,
   source: Schema.optional(TrimmedNonEmptyString),
   originalSource: Schema.optional(TrimmedNonEmptyString),
