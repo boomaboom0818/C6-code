@@ -1,5 +1,6 @@
 import * as Schema from "effect/Schema";
 import { IsoDateTime, NonNegativeInt, TrimmedNonEmptyString } from "./baseSchemas.ts";
+import { ProviderOptionSelections } from "./model.ts";
 import { ProviderBillingMode, ProviderDriverKind, ProviderInstanceId } from "./providerInstance.ts";
 
 export const ModelRoutingDifficulty = Schema.Literals(["mechanical", "routine", "hard"]);
@@ -39,11 +40,21 @@ export const ModelBenchmarkScore = Schema.Struct({
 });
 export type ModelBenchmarkScore = typeof ModelBenchmarkScore.Type;
 
+export const ModelSpecMetadata = Schema.Struct({
+  supportsVision: Schema.optional(Schema.Boolean),
+  contextWindowTokens: Schema.optional(NonNegativeInt),
+  /** Relative output-token verbosity multiplier vs median model (1.0 = median, 2.0 = uses 2x tokens). */
+  verbosityMultiplier: Schema.optional(NonNegativeNumber),
+});
+export type ModelSpecMetadata = typeof ModelSpecMetadata.Type;
+
 export const ModelBenchmarkDataset = Schema.Struct({
   benchmarks: Schema.Array(ModelBenchmarkDefinition),
   scores: Schema.Array(ModelBenchmarkScore),
   /** Maps an alias or newly released model slug to a canonical benchmark model ID. */
   modelAliases: Schema.optional(Schema.Record(TrimmedNonEmptyString, TrimmedNonEmptyString)),
+  /** Optional modality and context-window metadata keyed by canonical model ID. */
+  modelSpecs: Schema.optional(Schema.Record(TrimmedNonEmptyString, ModelSpecMetadata)),
 });
 export type ModelBenchmarkDataset = typeof ModelBenchmarkDataset.Type;
 
@@ -52,6 +63,7 @@ export const ModelBenchmarkOverrides = Schema.Struct({
   benchmarks: Schema.optionalKey(Schema.Array(ModelBenchmarkDefinition)),
   scores: Schema.optionalKey(Schema.Array(ModelBenchmarkScore)),
   modelAliases: Schema.optionalKey(Schema.Record(TrimmedNonEmptyString, TrimmedNonEmptyString)),
+  modelSpecs: Schema.optionalKey(Schema.Record(TrimmedNonEmptyString, ModelSpecMetadata)),
 });
 export type ModelBenchmarkOverrides = typeof ModelBenchmarkOverrides.Type;
 
@@ -61,7 +73,9 @@ export const ModelRoutingStepRequirement = Schema.Struct({
   difficulty: Schema.optional(ModelRoutingDifficulty),
   estimatedInputTokens: Schema.optional(NonNegativeInt),
   estimatedOutputTokens: Schema.optional(NonNegativeInt),
+  requiredContextTokens: Schema.optional(NonNegativeInt),
   requireVision: Schema.optional(Schema.Boolean),
+  preferFast: Schema.optional(Schema.Boolean),
   includeLegacy: Schema.optional(Schema.Boolean),
 });
 export type ModelRoutingStepRequirement = typeof ModelRoutingStepRequirement.Type;
@@ -77,6 +91,9 @@ export const ModelRoutingCandidate = Schema.Struct({
   billingMode: ProviderBillingMode,
   estimatedCostUsd: Schema.optional(NonNegativeNumber),
   quotaPressure: Schema.optional(NonNegativeNumber),
+  outputTokensPerSecond: Schema.optional(NonNegativeNumber),
+  verbosityMultiplier: Schema.optional(NonNegativeNumber),
+  recommendedOptions: Schema.optional(ProviderOptionSelections),
   effectiveCost: NonNegativeNumber,
   passedCapabilityGate: Schema.Boolean,
   isFavorite: Schema.Boolean,

@@ -55,6 +55,7 @@ import {
   type OrchestratorMcpThreadWaitInput,
   type OrchestratorMcpThreadWaitResult,
   type ProviderInteractionMode,
+  type OrchestrationV2PlanArtifact,
   type ProviderOptionDescriptor,
   type ProviderOptionSelection,
   ProviderRequestKind,
@@ -84,10 +85,12 @@ import {
 import { loadMergedBenchmarkDataset } from "../orchestration/routing/modelBenchmarks.ts";
 import {
   collectHubUsageWindowsForProvider,
+  extractVerificationHistory,
   rankModelsForStep,
   type RoutingCandidateInput,
 } from "../orchestration/routing/modelRouting.ts";
 import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
+import * as UsageService from "../usage/UsageService.ts";
 import { createOverrideRateTable } from "../usage/usagePricing.ts";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
@@ -1444,6 +1447,7 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const remoteDelegation = yield* RemoteDelegation.RemoteDelegation;
   const usageLimitSources = yield* Effect.serviceOption(UsageLimitSources.UsageLimitSources);
+  const usageService = yield* Effect.serviceOption(UsageService.UsageService);
 
   const requireProject = (projectId: ProjectId) =>
     projects.getById(projectId).pipe(
@@ -2543,6 +2547,7 @@ const make = Effect.gen(function* () {
               readonly projectId: ProjectId;
               readonly modelSelection: ModelSelection;
             };
+            readonly plans?: ReadonlyArray<OrchestrationV2PlanArtifact>;
           }
         | undefined;
       readonly settings: Effect.Success<typeof serverSettings.getSettings>;
@@ -2551,6 +2556,9 @@ const make = Effect.gen(function* () {
       const hubSnapshots = Option.isSome(usageLimitSources)
         ? yield* usageLimitSources.value.current.pipe(Effect.orElseSucceed(() => []))
         : [];
+      const rateTable = Option.isSome(usageService)
+        ? yield* usageService.value.getRateTable.pipe(Effect.orElseSucceed(() => undefined))
+        : undefined;
       const inherited = params.parent?.thread.modelSelection;
       const candidates: Array<RoutingCandidateInput> = [];
 
@@ -2588,11 +2596,14 @@ const make = Effect.gen(function* () {
       }
 
       const nowMs = yield* Clock.currentTimeMillis;
+      const verificationHistory = extractVerificationHistory(params.parent?.plans);
       return rankModelsForStep({
         requirement: params.requirement,
         candidates,
         dataset: loadMergedBenchmarkDataset(params.settings.modelBenchmarkOverrides),
+        ...(rateTable !== undefined ? { rateTable } : {}),
         overrideRateTable: createOverrideRateTable(params.settings.usagePriceOverrides),
+        ...(verificationHistory.length > 0 ? { verificationHistory } : {}),
         nowMs,
       });
     },
@@ -2710,6 +2721,9 @@ const make = Effect.gen(function* () {
               const modelSelection = yield* canonical({
                 instanceId: ranked.recommended.providerInstanceId,
                 model: ranked.recommended.model,
+                ...(ranked.recommended.recommendedOptions !== undefined
+                  ? { options: ranked.recommended.recommendedOptions }
+                  : {}),
               });
               return {
                 id: step.id,

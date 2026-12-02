@@ -443,6 +443,117 @@ describe("modelRouting", () => {
     expect(afterLocalFailures.recommended?.model).toBe("gpt-6.2-sol");
   });
 
+  it("accounts for tokens-per-task verbosity, speed, vision/context filters, and reasoning effort options", () => {
+    const richDataset: ModelBenchmarkDataset = {
+      ...SAMPLE_DATASET,
+      benchmarks: [
+        ...SAMPLE_DATASET.benchmarks,
+        {
+          id: "aa-tokens-per-suite",
+          name: "Tokens per suite",
+          domains: [],
+          metric: "millions of output tokens",
+          higherIsBetter: false,
+        },
+        {
+          id: "output-tokens-per-second",
+          name: "Output speed",
+          domains: [],
+          metric: "tokens/sec",
+          higherIsBetter: true,
+        },
+      ],
+      scores: [
+        ...SAMPLE_DATASET.scores,
+        // gpt-6.2-sol is 3x more verbose than claude-opus-5-5
+        {
+          model: "gpt-6.2-sol",
+          benchmark: "aa-tokens-per-suite",
+          score: 90,
+          sourceType: "independent",
+        },
+        {
+          model: "claude-opus-5-5",
+          benchmark: "aa-tokens-per-suite",
+          score: 30,
+          sourceType: "independent",
+        },
+        {
+          model: "claude-opus-5-5",
+          benchmark: "output-tokens-per-second",
+          score: 120,
+          sourceType: "independent",
+        },
+        {
+          model: "gpt-6.2-sol",
+          benchmark: "output-tokens-per-second",
+          score: 45,
+          sourceType: "independent",
+        },
+      ],
+      modelSpecs: {
+        "gpt-6.2-sol": { supportsVision: true, contextWindowTokens: 400_000 },
+        "claude-opus-5-5": { supportsVision: true, contextWindowTokens: 1_000_000 },
+        "deepseek-v4.1-flash": { supportsVision: false, contextWindowTokens: 128_000 },
+      },
+    };
+
+    const apiProvider = makeProvider({
+      instanceId: ProviderInstanceId.make("api"),
+      driver: ProviderDriverKind.make("opencode"),
+      auth: { status: "authenticated", type: "apiKey" },
+    });
+
+    // Same per-token price, but gpt-6.2-sol uses 3x as many output tokens -> claude-opus-5-5 wins!
+    const equalRates = createOverrideRateTable({
+      "gpt-6.2-sol": { inputCostPerMillionTokens: 5, outputCostPerMillionTokens: 15 },
+      "claude-opus-5-5": { inputCostPerMillionTokens: 5, outputCostPerMillionTokens: 15 },
+    });
+
+    const effortCaps = {
+      optionDescriptors: [
+        {
+          id: "reasoning_effort",
+          label: "Reasoning Effort",
+          type: "select" as const,
+          role: "reasoning" as const,
+          options: [
+            { id: "low", label: "Low" },
+            { id: "medium", label: "Medium", isDefault: true },
+            { id: "high", label: "High" },
+          ],
+        },
+      ],
+    };
+
+    const verbosityResult = rankModelsForStep({
+      requirement: {
+        domain: "backend",
+        difficulty: "hard",
+        requireVision: true,
+        requiredContextTokens: 200_000,
+      },
+      dataset: richDataset,
+      overrideRateTable: equalRates,
+      nowMs: NOW_MS,
+      candidates: [
+        makeCandidate(apiProvider, makeModel("gpt-6.2-sol", { capabilities: effortCaps })),
+        makeCandidate(apiProvider, makeModel("claude-opus-5-5", { capabilities: effortCaps })),
+        makeCandidate(apiProvider, makeModel("deepseek-v4.1-flash")),
+      ],
+    });
+
+    // deepseek-v4.1-flash is excluded for both lacking vision and small context window
+    expect(verbosityResult.excluded).toHaveLength(1);
+    expect(verbosityResult.excluded[0]!.model).toBe("deepseek-v4.1-flash");
+    // claude-opus-5-5 wins because 1/3rd the output tokens per task at equal token rate
+    expect(verbosityResult.recommended?.model).toBe("claude-opus-5-5");
+    expect(verbosityResult.recommended?.recommendedOptions).toEqual([
+      { id: "reasoning_effort", value: "high" },
+    ]);
+    expect(verbosityResult.recommended?.outputTokensPerSecond).toBe(120);
+  });
+
   it("validates the bundled default benchmark dataset against the schema and ranks real models across domains", () => {
     const decoded = decodeBenchmarkDataset(DEFAULT_MODEL_BENCHMARK_DATASET);
     expect(decoded.benchmarks.length).toBeGreaterThanOrEqual(100);

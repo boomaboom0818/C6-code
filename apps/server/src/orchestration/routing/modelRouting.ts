@@ -10,10 +10,14 @@ import type {
   ModelRoutingExcludedCandidate,
   ModelRoutingResult,
   ModelRoutingStepRequirement,
+  ModelSpecMetadata,
+  OrchestrationV2PlanArtifact,
   ProviderBillingMode,
   ProviderDriverKind,
   ProviderInstanceConfig,
   ProviderInstanceId,
+  ProviderOptionSelection,
+  SelectProviderOptionDescriptor,
   ServerProvider,
   ServerProviderModel,
   ServerProviderUsageLimits,
@@ -140,10 +144,16 @@ export function mergeBenchmarkDataset(
     ...overrides.modelAliases,
   };
 
+  const modelSpecs: Record<string, ModelSpecMetadata> = {
+    ...base.modelSpecs,
+    ...overrides.modelSpecs,
+  };
+
   return {
     benchmarks: [...benchmarkMap.values()],
     scores: [...scoreMap.values()],
     ...(Object.keys(modelAliases).length > 0 ? { modelAliases } : {}),
+    ...(Object.keys(modelSpecs).length > 0 ? { modelSpecs } : {}),
   };
 }
 
@@ -242,7 +252,17 @@ interface NormalizedBenchmarkTable {
   >;
   readonly knownModels: ReadonlySet<string>;
   readonly fallbackOutputPricePerMTok: ReadonlyMap<string, number>;
+  readonly outputTokensPerSecond: ReadonlyMap<string, number>;
+  readonly verbosityMultiplier: ReadonlyMap<string, number>;
 }
+
+const NON_CAPABILITY_META_BENCHMARKS = new Set<string>([
+  "price-output-per-mtok",
+  "output-tokens-per-second",
+  "aa-tokens-per-suite",
+  "aa-cost-to-run-suite",
+  "aa-output-tokens-per-task",
+]);
 
 function buildNormalizedBenchmarks(
   dataset: ModelBenchmarkDataset,
@@ -256,6 +276,8 @@ function buildNormalizedBenchmarks(
   const rawByBenchmark = new Map<string, Map<string, { score: number; weight: number }>>();
   const knownModels = new Set<string>();
   const fallbackOutputPricePerMTok = new Map<string, number>();
+  const outputTokensPerSecond = new Map<string, number>();
+  const rawTokensPerSuite = new Map<string, number>();
 
   for (const entry of dataset.scores) {
     const modelKey = entry.model.trim().toLowerCase();
@@ -265,9 +287,21 @@ function buildNormalizedBenchmarks(
       }
       continue;
     }
+    if (entry.benchmark === "output-tokens-per-second") {
+      if (entry.score > 0) {
+        outputTokensPerSecond.set(modelKey, entry.score);
+      }
+      continue;
+    }
+    if (entry.benchmark === "aa-tokens-per-suite") {
+      if (entry.score > 0) {
+        rawTokensPerSuite.set(modelKey, entry.score);
+      }
+      continue;
+    }
 
     const benchmark = benchmarkById.get(entry.benchmark);
-    if (!benchmark) continue;
+    if (!benchmark || NON_CAPABILITY_META_BENCHMARKS.has(benchmark.id)) continue;
 
     knownModels.add(modelKey);
     const weight =
@@ -355,7 +389,33 @@ function buildNormalizedBenchmarks(
     byBenchmark.set(benchmarkId, { benchmark, modelScores: normalizedMap });
   }
 
-  return { byBenchmark, knownModels, fallbackOutputPricePerMTok };
+  const verbosityMultiplier = new Map<string, number>();
+  if (rawTokensPerSuite.size > 0) {
+    const sortedTokens = [...rawTokensPerSuite.values()].toSorted((a, b) => a - b);
+    const medianTokens = sortedTokens[Math.floor(sortedTokens.length / 2)]!;
+    if (medianTokens > 0) {
+      for (const [modelKey, tokens] of rawTokensPerSuite) {
+        const mult = Math.max(0.35, Math.min(4.0, tokens / medianTokens));
+        verbosityMultiplier.set(modelKey, Math.round(mult * 100) / 100);
+      }
+    }
+  }
+  for (const [modelKey, spec] of Object.entries(dataset.modelSpecs ?? {})) {
+    if (spec.verbosityMultiplier !== undefined && spec.verbosityMultiplier > 0) {
+      verbosityMultiplier.set(
+        modelKey.trim().toLowerCase(),
+        Math.max(0.35, Math.min(4.0, spec.verbosityMultiplier)),
+      );
+    }
+  }
+
+  return {
+    byBenchmark,
+    knownModels,
+    fallbackOutputPricePerMTok,
+    outputTokensPerSecond,
+    verbosityMultiplier,
+  };
 }
 
 function computeModelDomainCapability(params: {
@@ -629,6 +689,89 @@ export function collectHubUsageWindowsForProvider(
   return windows;
 }
 
+/** Extracts past plan step verification outcomes from a thread's todo_list plans. */
+export function extractVerificationHistory(
+  plans: ReadonlyArray<OrchestrationV2PlanArtifact> | undefined,
+): ReadonlyArray<LocalVerificationOutcome> {
+  if (!plans || plans.length === 0) return [];
+  const outcomes: Array<LocalVerificationOutcome> = [];
+  for (const plan of plans) {
+    if (plan.kind !== "todo_list") continue;
+    for (const step of plan.steps) {
+      const verification = step.orchestration?.verification;
+      if (!verification) continue;
+      const attempt = step.orchestration?.attempts.find(
+        (item) => item.taskId === verification.taskId,
+      );
+      const model = attempt?.modelSelection.model ?? step.orchestration?.modelSelection.model;
+      if (!model) continue;
+      outcomes.push({
+        model,
+        passed: verification.passed,
+      });
+    }
+  }
+  return outcomes;
+}
+
+const EFFORT_DESCRIPTOR_RE = /reasoning|effort|thought/i;
+
+function effortTierRank(choiceId: string): number | null {
+  const lower = choiceId.trim().toLowerCase();
+  if (lower === "none" || lower === "off" || lower === "disabled") return 0;
+  if (lower === "minimal" || lower === "min" || lower === "low") return 1;
+  if (lower === "medium" || lower === "med" || lower === "standard" || lower === "default")
+    return 2;
+  if (lower === "high") return 3;
+  if (lower === "xhigh" || lower === "max" || lower === "ultrathink" || lower === "extra_high")
+    return 4;
+  return null;
+}
+
+/** Recommends a reasoning/effort option value matching step difficulty when the model advertises one. */
+function selectRecommendedOptions(
+  model: ServerProviderModel,
+  difficulty: ModelRoutingDifficulty,
+): ReadonlyArray<ProviderOptionSelection> | undefined {
+  const descriptors = model.capabilities?.optionDescriptors;
+  if (!descriptors || descriptors.length === 0) return undefined;
+
+  const reasoningDescriptor = descriptors.find(
+    (descriptor): descriptor is SelectProviderOptionDescriptor =>
+      descriptor.type === "select" &&
+      (descriptor.role === "reasoning" || EFFORT_DESCRIPTOR_RE.test(descriptor.id)),
+  );
+  if (!reasoningDescriptor || reasoningDescriptor.options.length === 0) return undefined;
+
+  const rankedChoices = reasoningDescriptor.options
+    .map((option) => ({ option, tier: effortTierRank(option.id) }))
+    .filter(
+      (entry): entry is { option: (typeof reasoningDescriptor.options)[number]; tier: number } =>
+        entry.tier !== null,
+    );
+
+  if (rankedChoices.length === 0) return undefined;
+
+  let chosen: (typeof reasoningDescriptor.options)[number] | undefined;
+  if (difficulty === "mechanical") {
+    const nonZero = rankedChoices
+      .filter((entry) => entry.tier >= 1)
+      .toSorted((a, b) => a.tier - b.tier);
+    chosen = nonZero[0]?.option ?? rankedChoices.toSorted((a, b) => a.tier - b.tier)[0]?.option;
+  } else if (difficulty === "routine") {
+    chosen =
+      rankedChoices.find((entry) => entry.tier === 2)?.option ??
+      reasoningDescriptor.options.find((option) => option.isDefault) ??
+      rankedChoices.toSorted((a, b) => a.tier - b.tier)[Math.floor(rankedChoices.length / 2)]
+        ?.option;
+  } else {
+    // hard: prefer high (3) or max/xhigh (4), picking the highest available tier.
+    chosen = rankedChoices.toSorted((a, b) => b.tier - a.tier)[0]?.option;
+  }
+
+  return chosen ? [{ id: reasoningDescriptor.id, value: chosen.id }] : undefined;
+}
+
 export function rankModelsForStep(input: RankModelsForStepInput): ModelRoutingResult {
   const nowMs = input.nowMs ?? DateTime.toEpochMillis(DateTime.nowUnsafe());
   const evaluatedAt = IsoDateTime.make(DateTime.formatIso(DateTime.makeUnsafe(nowMs)));
@@ -652,11 +795,18 @@ export function rankModelsForStep(input: RankModelsForStepInput): ModelRoutingRe
     readonly billingMode: ProviderBillingMode;
     readonly estimatedCostUsd?: number;
     readonly quotaPressure?: number;
+    readonly outputTokensPerSecond?: number;
+    readonly verbosityMultiplier?: number;
+    readonly recommendedOptions?: ReadonlyArray<ProviderOptionSelection>;
     readonly effectiveCost: number;
     readonly costSummary: string;
     readonly isFavorite: boolean;
     readonly isInheritedProvider: boolean;
   }> = [];
+
+  const needsVision = input.requirement.requireVision === true || domain.toLowerCase() === "vision";
+  const requiredContextTokens = input.requirement.requiredContextTokens;
+  const preferFast = input.requirement.preferFast === true || difficulty === "mechanical";
 
   for (const candidate of input.candidates) {
     const reasons: Array<string> = [];
@@ -669,6 +819,28 @@ export function rankModelsForStep(input: RankModelsForStepInput): ModelRoutingRe
     }
     if (candidate.model.isLegacy && !input.requirement.includeLegacy) {
       reasons.push("Model is marked legacy.");
+    }
+
+    const { canonicalId } = canonicalizeModelId(
+      candidate.model.slug,
+      table.knownModels,
+      input.dataset.modelAliases,
+    );
+    const specKey = canonicalId ?? normalizeSlug(candidate.model.slug);
+    const spec =
+      input.dataset.modelSpecs?.[specKey] ?? input.dataset.modelSpecs?.[candidate.model.slug];
+
+    if (needsVision && spec?.supportsVision === false) {
+      reasons.push("Model does not support vision input.");
+    }
+    if (
+      requiredContextTokens !== undefined &&
+      spec?.contextWindowTokens !== undefined &&
+      spec.contextWindowTokens < requiredContextTokens
+    ) {
+      reasons.push(
+        `Context window (${spec.contextWindowTokens.toLocaleString()}) is smaller than required (${requiredContextTokens.toLocaleString()}).`,
+      );
     }
 
     const quota = evaluateUsageLimits(
@@ -700,34 +872,66 @@ export function rankModelsForStep(input: RankModelsForStepInput): ModelRoutingRe
       verificationHistory: input.verificationHistory,
     });
 
+    const verbosityMultiplier =
+      table.verbosityMultiplier.get(specKey) ??
+      (canonicalId ? table.verbosityMultiplier.get(canonicalId) : undefined);
+    const effectiveVerbosity = verbosityMultiplier ?? 1.0;
+    const outputTokensPerSecond =
+      table.outputTokensPerSecond.get(specKey) ??
+      (canonicalId ? table.outputTokensPerSecond.get(canonicalId) : undefined);
+    const recommendedOptions = selectRecommendedOptions(candidate.model, difficulty);
+
     let effectiveCost: number;
     let estimatedCostUsd: number | undefined;
     let quotaPressure: number | undefined;
     let costSummary: string;
 
     if (billingMode === "subscription") {
-      quotaPressure = quota.pressure;
-      // Map quota pressure onto USD-equivalent scale so relaxed subscriptions beat paid APIs,
-      // while high burn-rate subscriptions yield to cheaper API or less-pressured subscriptions.
+      // Scale subscription quota pressure modestly by verbosity so verbose reasoning models
+      // reflect their higher quota consumption per completed step.
+      const verbosityAdjustedPressure =
+        Math.round(quota.pressure * Math.pow(effectiveVerbosity, 0.5) * 100) / 100;
+      quotaPressure = verbosityAdjustedPressure;
       effectiveCost =
-        Math.round(0.02 * Math.pow(Math.max(0.05, quota.pressure), 1.5) * 10_000) / 10_000;
-      costSummary = `subscription (${quota.summary}, pressure ${quota.pressure.toFixed(2)})`;
+        Math.round(0.02 * Math.pow(Math.max(0.05, verbosityAdjustedPressure), 1.5) * 10_000) /
+        10_000;
+      const verbosityTag =
+        verbosityMultiplier !== undefined && Math.abs(verbosityMultiplier - 1) >= 0.15
+          ? `, ${verbosityMultiplier.toFixed(1)}x tokens`
+          : "";
+      costSummary = `subscription (${quota.summary}, pressure ${verbosityAdjustedPressure.toFixed(2)}${verbosityTag})`;
     } else {
+      const adjustedOutputTokens = Math.round(estimatedOutputTokens * effectiveVerbosity);
       const priced = estimateMeteredStepCostUsd({
         modelId: candidate.model.slug,
         inputTokens: estimatedInputTokens,
-        outputTokens: estimatedOutputTokens,
+        outputTokens: adjustedOutputTokens,
         overrideRateTable: input.overrideRateTable,
         rateTable: input.rateTable,
         fallbackOutputPricePerMTok: table.fallbackOutputPricePerMTok,
       });
       estimatedCostUsd = priced.costUsd;
       effectiveCost = priced.costUsd ?? UNKNOWN_METERED_COST_USD;
+      const verbosityTag =
+        verbosityMultiplier !== undefined && Math.abs(verbosityMultiplier - 1) >= 0.15
+          ? `, ${verbosityMultiplier.toFixed(1)}x tokens`
+          : "";
       costSummary = priced.isFree
         ? "free tier ($0)"
         : priced.costUsd !== undefined
-          ? `metered (~$${priced.costUsd.toFixed(3)}/step)`
+          ? `metered (~$${priced.costUsd.toFixed(3)}/step${verbosityTag})`
           : "metered (price unknown)";
+    }
+
+    // Apply a small speed preference discount when latency matters and speed is known.
+    if (
+      preferFast &&
+      outputTokensPerSecond !== undefined &&
+      outputTokensPerSecond > 0 &&
+      effectiveCost > 0
+    ) {
+      const speedFactor = Math.max(0.85, Math.min(1.15, 80 / outputTokensPerSecond));
+      effectiveCost = Math.round(effectiveCost * speedFactor * 10_000) / 10_000;
     }
 
     eligible.push({
@@ -741,6 +945,9 @@ export function rankModelsForStep(input: RankModelsForStepInput): ModelRoutingRe
       billingMode,
       ...(estimatedCostUsd !== undefined ? { estimatedCostUsd } : {}),
       ...(quotaPressure !== undefined ? { quotaPressure } : {}),
+      ...(outputTokensPerSecond !== undefined ? { outputTokensPerSecond } : {}),
+      ...(verbosityMultiplier !== undefined ? { verbosityMultiplier } : {}),
+      ...(recommendedOptions !== undefined ? { recommendedOptions } : {}),
       effectiveCost,
       costSummary,
       isFavorite: candidate.isFavorite,
@@ -808,6 +1015,14 @@ export function rankModelsForStep(input: RankModelsForStepInput): ModelRoutingRe
       return left.isInheritedProvider ? -1 : 1;
     }
 
+    if (
+      left.outputTokensPerSecond !== undefined &&
+      right.outputTokensPerSecond !== undefined &&
+      Math.abs(left.outputTokensPerSecond - right.outputTokensPerSecond) > 10
+    ) {
+      return right.outputTokensPerSecond - left.outputTokensPerSecond;
+    }
+
     const providerCmp = left.providerInstanceId.localeCompare(right.providerInstanceId);
     if (providerCmp !== 0) return providerCmp;
     return left.model.localeCompare(right.model);
@@ -824,6 +1039,9 @@ export function rankModelsForStep(input: RankModelsForStepInput): ModelRoutingRe
           ? "inferred"
           : "unbenchmarked";
     const tieNotes: Array<string> = [];
+    if (item.outputTokensPerSecond !== undefined) {
+      tieNotes.push(`${Math.round(item.outputTokensPerSecond)} tok/s`);
+    }
     if (item.isFavorite) tieNotes.push("favorite");
     if (item.isInheritedProvider) tieNotes.push("same provider");
 
@@ -840,6 +1058,15 @@ export function rankModelsForStep(input: RankModelsForStepInput): ModelRoutingRe
       billingMode: item.billingMode,
       ...(item.estimatedCostUsd !== undefined ? { estimatedCostUsd: item.estimatedCostUsd } : {}),
       ...(item.quotaPressure !== undefined ? { quotaPressure: item.quotaPressure } : {}),
+      ...(item.outputTokensPerSecond !== undefined
+        ? { outputTokensPerSecond: item.outputTokensPerSecond }
+        : {}),
+      ...(item.verbosityMultiplier !== undefined
+        ? { verbosityMultiplier: item.verbosityMultiplier }
+        : {}),
+      ...(item.recommendedOptions !== undefined
+        ? { recommendedOptions: item.recommendedOptions }
+        : {}),
       effectiveCost: item.effectiveCost,
       passedCapabilityGate: item.passedCapabilityGate,
       isFavorite: item.isFavorite,
