@@ -91,6 +91,7 @@ const SUBSCRIPTION_AUTH_RE = /oauth|sub|pro|max|plus|team|enterprise|chatgpt|cla
 const EXHAUSTED_USED_PERCENT = 95;
 const IMMINENT_RESET_MS = 15 * 60 * 1000;
 const NEUTRAL_CAPABILITY_SCORE = 50;
+const BENCHMARK_PRIOR_WEIGHT = 1.5;
 const BAYESIAN_PRIOR_STRENGTH = 6;
 const UNKNOWN_METERED_COST_USD = 0.05;
 const DEFAULT_SUBSCRIPTION_PRESSURE = 0.35;
@@ -344,46 +345,50 @@ function buildNormalizedBenchmarks(
     if (!benchmark || perModel.size === 0) continue;
 
     const values = [...perModel.values()].map((item) => item.score);
-    const min = Math.min(...values);
-    const max = Math.max(...values);
-    const span = max - min;
+    const cohortSize = values.length;
+    // Benchmarks with very few evaluated models have weak cross-model comparability.
+    const cohortWeight = cohortSize <= 1 ? 0.15 : Math.min(1.0, (cohortSize - 1) / 6);
+
+    const mean = values.reduce((sum, v) => sum + v, 0) / cohortSize;
+    const variance = values.reduce((sum, v) => sum + (v - mean) * (v - mean), 0) / cohortSize;
+    const stdDev = Math.sqrt(variance);
 
     const normalizedMap = new Map<
       string,
       { readonly normalized: number; readonly weight: number }
     >();
     for (const [modelKey, item] of perModel) {
-      let normalized: number;
-      if (span > 1e-9) {
-        const relative = benchmark.higherIsBetter
-          ? ((item.score - min) / span) * 100
-          : ((max - item.score) / span) * 100;
-        if (
-          benchmark.higherIsBetter &&
-          typeof benchmark.scaleMax === "number" &&
-          benchmark.scaleMax > 0 &&
-          item.score >= 0 &&
-          item.score <= benchmark.scaleMax
-        ) {
-          const absolute = (item.score / benchmark.scaleMax) * 100;
-          // Blend relative spread with absolute scale so a strong cohort doesn't crush mid-tier models.
-          normalized = 0.5 * relative + 0.5 * absolute;
-        } else {
-          normalized = relative;
-        }
-      } else if (
+      const hasScale =
         benchmark.higherIsBetter &&
         typeof benchmark.scaleMax === "number" &&
-        benchmark.scaleMax > 0
-      ) {
-        normalized = Math.max(0, Math.min(100, (item.score / benchmark.scaleMax) * 100));
+        benchmark.scaleMax > 0 &&
+        item.score >= 0 &&
+        item.score <= benchmark.scaleMax;
+      const absolute = hasScale ? (item.score / benchmark.scaleMax!) * 100 : null;
+
+      let normalized: number;
+      if (cohortSize >= 3 && stdDev > 1e-9) {
+        // Z-score normalization resists single outliers and mismatched min/max cohorts.
+        const z = benchmark.higherIsBetter
+          ? (item.score - mean) / stdDev
+          : (mean - item.score) / stdDev;
+        const relative = Math.max(5, Math.min(98, 50 + 22 * z));
+        normalized = absolute !== null ? 0.55 * relative + 0.45 * absolute : relative;
+      } else if (cohortSize === 2 && stdDev > 1e-9) {
+        const z = benchmark.higherIsBetter
+          ? (item.score - mean) / stdDev
+          : (mean - item.score) / stdDev;
+        const relative = Math.max(20, Math.min(85, 50 + 15 * z));
+        normalized = absolute !== null ? 0.35 * relative + 0.65 * absolute : relative;
+      } else if (absolute !== null) {
+        normalized = Math.max(0, Math.min(100, absolute));
       } else {
         normalized = NEUTRAL_CAPABILITY_SCORE;
       }
 
       normalizedMap.set(modelKey, {
         normalized: Math.max(0, Math.min(100, normalized)),
-        weight: item.weight,
+        weight: item.weight * cohortWeight,
       });
     }
 
@@ -470,7 +475,12 @@ function computeModelDomainCapability(params: {
     }
   }
 
-  let baseScore = totalWeight > 0 ? weightedSum / totalWeight : NEUTRAL_CAPABILITY_SCORE;
+  // Empirical Bayes shrinkage toward neutral prior prevents 1-benchmark models from inflating past broadly tested models.
+  let baseScore =
+    totalWeight > 0
+      ? (weightedSum + BENCHMARK_PRIOR_WEIGHT * NEUTRAL_CAPABILITY_SCORE) /
+        (totalWeight + BENCHMARK_PRIOR_WEIGHT)
+      : NEUTRAL_CAPABILITY_SCORE;
   let effectiveConfidence: ModelCapabilityConfidence =
     benchmarkCount === 0 ? "none" : confidence === "inferred" ? "inferred" : "measured";
 
@@ -970,14 +980,20 @@ export function rankModelsForStep(input: RankModelsForStepInput): ModelRoutingRe
 
   const bestCapability = Math.max(...eligible.map((item) => item.capabilityScore));
   const hasBenchmarkedCandidate = eligible.some((item) => item.capabilityConfidence !== "none");
+  const hasMeasuredCandidate = eligible.some((item) => item.capabilityConfidence === "measured");
+  const hasMultiBenchmarkMeasured = eligible.some(
+    (item) => item.capabilityConfidence === "measured" && item.benchmarkCount >= 2,
+  );
 
   const passesGate = (item: (typeof eligible)[number]): boolean => {
     if (difficulty === "hard") {
       if (hasBenchmarkedCandidate && item.capabilityConfidence === "none") return false;
-      return item.capabilityScore >= Math.max(55, bestCapability - 12);
+      if (hasMeasuredCandidate && item.capabilityConfidence !== "measured") return false;
+      if (hasMultiBenchmarkMeasured && item.benchmarkCount < 2) return false;
+      return item.capabilityScore >= Math.max(52, bestCapability - 10);
     }
     if (difficulty === "routine") {
-      return item.capabilityScore >= Math.max(45, bestCapability - 25);
+      return item.capabilityScore >= Math.max(45, bestCapability - 22);
     }
     // mechanical: any non-excluded model with reasonable floor or unbenchmarked passes
     return item.capabilityConfidence === "none" || item.capabilityScore >= 15;

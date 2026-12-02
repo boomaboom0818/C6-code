@@ -554,6 +554,33 @@ describe("modelRouting", () => {
     expect(verbosityResult.recommended?.outputTokensPerSecond).toBe(120);
   });
 
+  it("prevents a 1-benchmark free model from beating broadly benchmarked frontier models on hard tasks", () => {
+    const decoded = decodeBenchmarkDataset(DEFAULT_MODEL_BENCHMARK_DATASET);
+    const antigravity = makeProvider({
+      instanceId: ProviderInstanceId.make("antigravity"),
+      driver: ProviderDriverKind.make("antigravity"),
+    });
+    const opencode = makeProvider({
+      instanceId: ProviderInstanceId.make("opencode"),
+      driver: ProviderDriverKind.make("opencode"),
+      auth: { status: "authenticated" },
+    });
+
+    const result = rankModelsForStep({
+      requirement: { domain: "writing", difficulty: "hard" },
+      dataset: decoded,
+      nowMs: NOW_MS,
+      candidates: [
+        makeCandidate(opencode, makeModel("opencode/flint-40b-free")),
+        makeCandidate(antigravity, makeModel("gemini-4-neon")),
+        makeCandidate(antigravity, makeModel("claude-opus-5-5")),
+      ],
+    });
+
+    expect(result.recommended?.model).not.toBe("opencode/flint-40b-free");
+    expect(result.recommended?.benchmarkCount).toBeGreaterThanOrEqual(2);
+  });
+
   it("validates the bundled default benchmark dataset against the schema and ranks real models across domains", () => {
     const decoded = decodeBenchmarkDataset(DEFAULT_MODEL_BENCHMARK_DATASET);
     expect(decoded.benchmarks.length).toBeGreaterThanOrEqual(100);
