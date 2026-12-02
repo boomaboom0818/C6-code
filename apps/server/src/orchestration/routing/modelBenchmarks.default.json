@@ -1893,6 +1893,17 @@
       "notes": "Visual/front-end JS issues requiring screenshots."
     },
     {
+      "id": "swe-bench-pro-v2",
+      "name": "SWE-bench Pro v2",
+      "domains": ["agentic-coding", "backend"],
+      "metric": "% resolved",
+      "higherIsBetter": true,
+      "scaleMax": 100,
+      "url": "https://www.swebench.com/",
+      "saturated": false,
+      "notes": "Harder multi-language software engineering benchmark successor to SWE-bench Verified."
+    },
+    {
       "id": "swe-bench-verified",
       "name": "SWE-bench Verified",
       "domains": ["agentic-coding", "backend"],
@@ -1924,6 +1935,17 @@
       "url": "https://artificialanalysis.ai/evaluations/tau3-banking",
       "saturated": false,
       "notes": "Banking customer-support workflows with multi-step tool calls."
+    },
+    {
+      "id": "terminal-bench-2.1",
+      "name": "Terminal-Bench 2.1",
+      "domains": ["agentic-coding", "tool-use"],
+      "metric": "% tasks solved",
+      "higherIsBetter": true,
+      "scaleMax": 100,
+      "url": "https://www.tbench.ai/",
+      "saturated": true,
+      "notes": "Terminal-Bench 2.1 (non-AA runs, e.g., vendor Terminus 2 evaluations). Distinct from aa-terminal-bench-2.1."
     },
     {
       "id": "terminal-bench-4.0",
@@ -8835,6 +8857,16 @@
       "reportedDate": "2026-09-21"
     },
     {
+      "model": "hy4-flash",
+      "benchmark": "apex-agents",
+      "score": 63.1,
+      "sourceType": "vendor",
+      "setting": "Vendor-reported APEX-Agents v1.1 pass@1 in Tencent Hy4 flash appendix; official reference agent harness (Loop), max 250 steps per trial, highest available reasoning setting",
+      "source": "https://huggingface.co/tencent/Hy4-flash",
+      "originalSource": "https://hy.tencent.ai/research/hy4-flash",
+      "reportedDate": "2026-11-16"
+    },
+    {
       "model": "muse-ember-1.0",
       "benchmark": "apex-agents",
       "score": 64.3,
@@ -14107,6 +14139,16 @@
       "source": "https://epoch.ai/data/benchmark_data.zip",
       "originalSource": "https://deepswe.datacurve.ai/",
       "reportedDate": "2026-08-12"
+    },
+    {
+      "model": "hy4-flash",
+      "benchmark": "deepswe",
+      "score": 64.6,
+      "sourceType": "vendor",
+      "setting": "Vendor-reported DeepSWE v1.1 in Tencent Hy4 flash appendix; mini-SWE-agent, 8 CPU cores / 16 GB RAM sandbox, highest available reasoning setting",
+      "source": "https://huggingface.co/tencent/Hy4-flash",
+      "originalSource": "https://hy.tencent.ai/research/hy4-flash",
+      "reportedDate": "2026-11-16"
     },
     {
       "model": "muse-spark-1.2",
@@ -23355,6 +23397,16 @@
       "reportedDate": "2026-12-01"
     },
     {
+      "model": "hy4-flash",
+      "benchmark": "hle",
+      "score": 55.2,
+      "sourceType": "vendor",
+      "setting": "Vendor-reported HLE-Full (with tools) in Tencent Hy4 flash appendix; highest available reasoning setting",
+      "source": "https://huggingface.co/tencent/Hy4-flash",
+      "originalSource": "https://hy.tencent.ai/research/hy4-flash",
+      "reportedDate": "2026-11-16"
+    },
+    {
       "model": "mimo-v2.6-flash",
       "benchmark": "hle",
       "score": 35.1,
@@ -23885,6 +23937,16 @@
       "source": "https://artificialanalysis.ai/models/claude-fable-5",
       "originalSource": "https://artificialanalysis.ai/evaluations/ifbench",
       "reportedDate": "2026-12-01"
+    },
+    {
+      "model": "flint-40b",
+      "benchmark": "ifbench",
+      "score": 89.2,
+      "sourceType": "vendor",
+      "setting": "Vendor-reported BF16 checkpoint (NVFP4=88.1); single-turn, temp=1.0, top-p=0.95, top-k=20, avg pass@1 across 5 attempts",
+      "source": "https://huggingface.co/RecursiveSI/flint",
+      "originalSource": "https://www.recursive.com/updates/introducing-recursive-flint",
+      "reportedDate": "2026-10-21"
     },
     {
       "model": "gpt-4o",
@@ -24974,6 +25036,16 @@
       "setting": "LiveCodeBench (Vals.ai run); Vals model id anthropic/claude-sonnet-5; overall accuracy \u00b1 stderr 1.088",
       "source": "https://www.vals.ai/benchmarks/lcb",
       "reportedDate": "2026-09-01"
+    },
+    {
+      "model": "flint-40b",
+      "benchmark": "livecodebench",
+      "score": 80.3,
+      "sourceType": "vendor",
+      "setting": "Vendor-reported LiveCodeBench v6, BF16 checkpoint (NVFP4=80.8); single-turn, temp=1.0, top-p=0.95, top-k=20, avg pass@1 across 5 attempts",
+      "source": "https://huggingface.co/RecursiveSI/flint",
+      "originalSource": "https://www.recursive.com/updates/introducing-recursive-flint",
+      "reportedDate": "2026-10-21"
     },
     {
       "model": "glm-5.3",
@@ -33225,6 +33297,16 @@
       "reportedDate": "2026-12-01"
     },
     {
+      "model": "hy4-flash",
+      "benchmark": "mmmu-pro",
+      "score": 75.8,
+      "sourceType": "vendor",
+      "setting": "Vendor-reported MMMU-Pro in Tencent Hy4 flash appendix; highest available reasoning setting",
+      "source": "https://huggingface.co/tencent/Hy4-flash",
+      "originalSource": "https://hy.tencent.ai/research/hy4-flash",
+      "reportedDate": "2026-11-16"
+    },
+    {
       "model": "mimo-v2.6-flash",
       "benchmark": "mmmu-pro",
       "score": 73.06,
@@ -37434,6 +37516,16 @@
       "reportedDate": "2026-12-01"
     },
     {
+      "model": "flint-40b",
+      "benchmark": "swe-bench-pro-v2",
+      "score": 89.7,
+      "sourceType": "vendor",
+      "setting": "Vendor-reported BF16 checkpoint (NVFP4=88.5); mini-swe-agent, no internet access, temp=1.0, top-p=0.95, top-k=20, avg pass@1 over >=5 attempts",
+      "source": "https://huggingface.co/RecursiveSI/flint",
+      "originalSource": "https://www.recursive.com/updates/introducing-recursive-flint",
+      "reportedDate": "2026-10-21"
+    },
+    {
       "model": "claude-fable-5",
       "benchmark": "swe-bench-verified",
       "score": 95,
@@ -37468,6 +37560,16 @@
       "setting": "SWE-bench Verified (Vals.ai, archived; mini-SWE-agent unless harness noted); Vals model id cursor/composer-2.5; overall accuracy \u00b1 stderr 1.804; harness=Cursor CLI",
       "source": "https://www.vals.ai/benchmarks/swebench",
       "reportedDate": "2026-09-01"
+    },
+    {
+      "model": "flint-40b",
+      "benchmark": "swe-bench-verified",
+      "score": 74.2,
+      "sourceType": "vendor",
+      "setting": "Vendor-reported BF16 checkpoint (NVFP4=74.1); mini-swe-agent, no internet access, temp=1.0, top-p=0.95, top-k=20, avg pass@1 over >=5 attempts",
+      "source": "https://huggingface.co/RecursiveSI/flint",
+      "originalSource": "https://www.recursive.com/updates/introducing-recursive-flint",
+      "reportedDate": "2026-10-21"
     },
     {
       "model": "glm-5.3",
@@ -37713,6 +37815,16 @@
       "reportedDate": "2026-12-01"
     },
     {
+      "model": "flint-40b",
+      "benchmark": "terminal-bench-2.1",
+      "score": 54.9,
+      "sourceType": "vendor",
+      "setting": "Vendor-reported BF16 checkpoint (NVFP4=53.7); Terminus 2 (XML), internet access with web-retrieved solutions counted as unsuccessful, temp=1.0, top-p=0.95, top-k=20, avg pass@1 over >=5 attempts",
+      "source": "https://huggingface.co/RecursiveSI/flint",
+      "originalSource": "https://www.recursive.com/updates/introducing-recursive-flint",
+      "reportedDate": "2026-10-21"
+    },
+    {
       "model": "claude-fable-5",
       "benchmark": "terminal-bench-4.0",
       "score": 41.414,
@@ -37954,6 +38066,16 @@
       "setting": "Terminal-Bench 4.0 (Vals.ai run); Vals model id tencent/hy4-flash; overall accuracy \u00b1 stderr 1.75",
       "source": "https://www.vals.ai/benchmarks/terminal-bench-4",
       "reportedDate": "2026-11-19"
+    },
+    {
+      "model": "hy4-flash",
+      "benchmark": "terminal-bench-4.0",
+      "score": 19.2,
+      "sourceType": "vendor",
+      "setting": "Vendor-reported Terminal-Bench 4.0 in Tencent Hy4 flash appendix; Claude Code harness, up to 500 turns, 13h timeout, highest available reasoning setting (distinct from Vals.ai independent run of 15.152)",
+      "source": "https://huggingface.co/tencent/Hy4-flash",
+      "originalSource": "https://hy.tencent.ai/research/hy4-flash",
+      "reportedDate": "2026-11-16"
     },
     {
       "model": "mimo-v2.6-flash",
@@ -41061,6 +41183,7 @@
     }
   ],
   "modelAliases": {
+    "crouton-alpha": "muse-ember-1.0",
     "gemini-pro-orchestrator": "gemini-4-carbon",
     "gemini-pro-orchestrator-argon": "gemini-4-argon",
     "gemini-pro-orchestrator-neon": "gemini-4-neon",
@@ -41078,6 +41201,10 @@
     "beam": {
       "supportsVision": false,
       "contextWindowTokens": 1048576
+    },
+    "big-pickle": {
+      "supportsVision": false,
+      "contextWindowTokens": 200000
     },
     "claude-fable-5": {
       "supportsVision": true,
@@ -41115,9 +41242,17 @@
       "supportsVision": true,
       "contextWindowTokens": 200000
     },
+    "crouton-alpha": {
+      "supportsVision": true,
+      "contextWindowTokens": 1048576
+    },
     "deepseek-v4.1-flash": {
       "supportsVision": true,
       "contextWindowTokens": 1000000
+    },
+    "flint-40b": {
+      "supportsVision": false,
+      "contextWindowTokens": 262144
     },
     "gemini-4-argon": {
       "supportsVision": true,
@@ -41199,6 +41334,10 @@
       "supportsVision": true,
       "contextWindowTokens": 1048576
     },
+    "iceman": {
+      "supportsVision": false,
+      "contextWindowTokens": 262144
+    },
     "mimo-v2.6-flash": {
       "supportsVision": true,
       "contextWindowTokens": 1000000
@@ -41238,6 +41377,18 @@
     "o3": {
       "supportsVision": true,
       "contextWindowTokens": 200000
+    },
+    "pulse-alpha": {
+      "supportsVision": true,
+      "contextWindowTokens": 1048576
+    },
+    "seaglass-alpha": {
+      "supportsVision": false,
+      "contextWindowTokens": 1048576
+    },
+    "tidepool-alpha": {
+      "supportsVision": false,
+      "contextWindowTokens": 1048576
     }
   }
 }
