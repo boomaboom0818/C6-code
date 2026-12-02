@@ -82,6 +82,7 @@ const SUBSCRIPTION_DRIVERS = new Set<string>([
   "cursor",
   "antigravity",
   "kiro",
+  "muse",
 ]);
 
 const METERED_AUTH_RE = /api[_-]?key|apikey|token|metered|payg/i;
