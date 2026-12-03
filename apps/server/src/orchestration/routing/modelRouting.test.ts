@@ -4,6 +4,7 @@ import { describe, expect, it } from "@effect/vitest";
 import {
   IsoDateTime,
   ModelBenchmarkDataset,
+  type ModelEffortLevel,
   ProviderDriverKind,
   ProviderInstanceId,
   type ServerProvider,
@@ -191,6 +192,34 @@ const SAMPLE_DATASET: ModelBenchmarkDataset = {
     })),
   ],
 };
+
+/** Each model scores the same on `count` (default 10) benchmarks in one domain. */
+function domainDataset(
+  entries: ReadonlyArray<readonly [model: string, score: number, count?: number]>,
+): ModelBenchmarkDataset {
+  const size = Math.max(...entries.map(([, , count = 10]) => count));
+  const benchmarks = Array.from({ length: size }, (_, index) => ({
+    id: `bench-${index}`,
+    name: `bench-${index}`,
+    domains: ["backend"],
+    metric: "% resolved",
+    higherIsBetter: true,
+    scaleMax: 100,
+  }));
+  return {
+    benchmarks,
+    scores: entries.flatMap(([model, score, count = 10]) =>
+      benchmarks.slice(0, count).map(({ id }) => ({
+        model,
+        benchmark: id,
+        score,
+        sourceType: "independent" as const,
+        source: FIXTURE_SOURCE,
+        reportedDate: "2026-11-20",
+      })),
+    ),
+  };
+}
 
 describe("modelRouting", () => {
   describe("sourced routing data", () => {
@@ -425,6 +454,7 @@ describe("modelRouting", () => {
       const provider = makeProvider({ auth: { status: "authenticated", type: "apiKey" } });
       const verbosityAt = (id: string) =>
         rank(provider, [], {
+          requirement: { domain: "coding", difficulty: "hard" },
           candidates: [
             makeCandidate(
               provider,
@@ -1037,11 +1067,9 @@ describe("modelRouting", () => {
     });
 
     const benchmarkIds = Array.from({ length: 10 }, (_, index) => `bench-${index}`);
-    const effortDataset = (alpha: {
-      readonly low: number;
-      readonly medium: number;
-      readonly max: number;
-    }): ModelBenchmarkDataset => ({
+    const effortDataset = (
+      alpha: Partial<Record<ModelEffortLevel, number>>,
+    ): ModelBenchmarkDataset => ({
       benchmarks: benchmarkIds.map((id) => ({
         id,
         name: id,
@@ -1052,11 +1080,11 @@ describe("modelRouting", () => {
       })),
       scores: [
         ...benchmarkIds.flatMap((benchmark) => [
-          ...(["low", "medium", "max"] as const).map((effort) => ({
+          ...Object.entries(alpha).map(([effort, score]) => ({
             model: "alpha-1",
             benchmark,
-            score: alpha[effort],
-            effort,
+            score,
+            effort: effort as ModelEffortLevel,
             sourceType: "independent" as const,
             source: FIXTURE_SOURCE,
             reportedDate: "2026-11-01",
@@ -1102,26 +1130,55 @@ describe("modelRouting", () => {
       expect(result.recommended?.passedCapabilityGate).toBe(true);
     });
 
-    it("keeps max effort for hard steps when lower effort measurably falls short", () => {
+    it("never auto-picks max for hard steps, even when lower effort measurably falls short", () => {
       const dataset = effortDataset({ low: 30, medium: 45, max: 70 });
 
       expect(rank(dataset, "hard").recommended?.recommendedOptions).toEqual([
-        { id: "effort", value: "max" },
+        { id: "effort", value: "medium" },
       ]);
+      // Unpriced levels tie on cost, so the stronger allowed level wins.
       expect(rank(dataset, "mechanical").recommended?.recommendedOptions).toEqual([
-        { id: "effort", value: "low" },
+        { id: "effort", value: "medium" },
       ]);
     });
 
-    it("keeps hard effort within two points of the best and routine effort at the lowest passing level", () => {
+    it("keeps hard effort within two points of the best allowed effort", () => {
       const dataset = effortDataset({ low: 58, medium: 64, max: 70 });
 
       expect(rank(dataset, "hard").recommended?.recommendedOptions).toEqual([
-        { id: "effort", value: "max" },
+        { id: "effort", value: "medium" },
       ]);
       expect(rank(dataset, "routine").recommended?.recommendedOptions).toEqual([
-        { id: "effort", value: "low" },
+        { id: "effort", value: "medium" },
       ]);
+    });
+
+    it("auto-routes at most medium, high, and xhigh effort by difficulty and never max", () => {
+      const model = makeModel("alpha-1", {
+        capabilities: {
+          optionDescriptors: [
+            {
+              id: "effort",
+              label: "Effort",
+              type: "select",
+              role: "reasoning",
+              options: ["low", "medium", "high", "xhigh", "max"].map((id) => ({ id, label: id })),
+            },
+          ],
+        },
+      });
+      const dataset = effortDataset({ low: 40, medium: 50, high: 60, xhigh: 70, max: 80 });
+      const effortFor = (difficulty: "mechanical" | "routine" | "hard") =>
+        rankModelsForStep({
+          requirement: { domain: "backend", difficulty },
+          dataset,
+          nowMs: NOW_MS,
+          candidates: [makeCandidate(makeProvider(), model)],
+        }).recommended?.recommendedOptions;
+
+      expect(effortFor("mechanical")).toEqual([{ id: "effort", value: "medium" }]);
+      expect(effortFor("routine")).toEqual([{ id: "effort", value: "high" }]);
+      expect(effortFor("hard")).toEqual([{ id: "effort", value: "xhigh" }]);
     });
 
     it("uses a lower effort for easy tasks when benchmark runs only cover max", () => {
@@ -1270,7 +1327,7 @@ describe("modelRouting", () => {
           ],
         };
         const provider = makeProvider({ auth: { status: "authenticated", type } });
-        const results = ["low", "medium", "max"].map((id) => {
+        const results = ["low", "medium", "high"].map((id) => {
           const model = makeModel("alpha-1", {
             capabilities: {
               optionDescriptors: [
@@ -1305,8 +1362,8 @@ describe("modelRouting", () => {
     );
 
     it.each([
-      { difficulty: "mechanical", model: "gpt-6-luna", effort: "medium" },
-      { difficulty: "routine", model: "gpt-6.2-sol", effort: "low" },
+      { difficulty: "mechanical", model: "gpt-6.2-sol", effort: "medium" },
+      { difficulty: "routine", model: "gpt-6.2-sol", effort: "medium" },
     ] as const)(
       "routes $difficulty coding to an adequate cheaper Codex model",
       ({ difficulty, model, effort }) => {
@@ -1345,5 +1402,150 @@ describe("modelRouting", () => {
         expect(astra!.effectiveCost).toBeGreaterThan(luna!.effectiveCost);
       },
     );
+  });
+
+  describe("routing policy", () => {
+    const apiProvider = makeProvider({
+      instanceId: ProviderInstanceId.make("api"),
+      driver: ProviderDriverKind.make("opencode"),
+      auth: { status: "authenticated", type: "apiKey" },
+    });
+    const tiers = domainDataset([
+      ["strong", 95],
+      ["mid", 88],
+      ["weak", 70],
+      ["floor", 30],
+    ]);
+    const tierRates = createOverrideRateTable({
+      strong: { inputCostPerMillionTokens: 10, outputCostPerMillionTokens: 50 },
+      mid: { inputCostPerMillionTokens: 3, outputCostPerMillionTokens: 15 },
+      weak: { inputCostPerMillionTokens: 1, outputCostPerMillionTokens: 5 },
+      floor: { inputCostPerMillionTokens: 0.1, outputCostPerMillionTokens: 0.5 },
+    });
+    const rankTiers = (difficulty: "mechanical" | "routine" | "hard") =>
+      rankModelsForStep({
+        requirement: { domain: "backend", difficulty },
+        dataset: tiers,
+        overrideRateTable: tierRates,
+        nowMs: NOW_MS,
+        candidates: ["strong", "mid", "weak", "floor"].map((slug) =>
+          makeCandidate(apiProvider, makeModel(slug)),
+        ),
+      });
+
+    it("picks the cheapest passer within the difficulty's quality margin of the best", () => {
+      const routine = rankTiers("routine");
+      const weak = routine.ranked.find((item) => item.model === "weak")!;
+      // weak passes the routine gate and is cheaper, but trails the best by more than 8 points.
+      expect(weak.passedCapabilityGate).toBe(true);
+      expect(weak.effectiveCost).toBeLessThan(routine.recommended!.effectiveCost);
+      expect(routine.recommended?.model).toBe("mid");
+      // mid trails the best by more than 3 points, so hard steps pay for strong.
+      expect(rankTiers("hard").recommended?.model).toBe("strong");
+      expect(rankTiers("mechanical").recommended?.model).toBe("weak");
+    });
+
+    it("fails mechanical candidates far below the domain's best instead of a fixed floor", () => {
+      const floor = rankTiers("mechanical").ranked.find((item) => item.model === "floor")!;
+      expect(floor.capabilityScore).toBeGreaterThan(15);
+      expect(floor.passedCapabilityGate).toBe(false);
+    });
+
+    it("scales the hard evidence requirement to the domain's best-covered model", () => {
+      const result = rankModelsForStep({
+        requirement: { domain: "backend", difficulty: "hard" },
+        // wide has the most evidence but is too weak to pass, so it doesn't set the bar.
+        dataset: domainDataset([
+          ["covered", 90, 5],
+          ["sparse", 95, 2],
+          ["other", 60, 5],
+          ["wide", 20, 8],
+        ]),
+        nowMs: NOW_MS,
+        candidates: ["covered", "sparse", "other", "wide"].map((slug) =>
+          makeCandidate(apiProvider, makeModel(slug)),
+        ),
+      });
+      expect(result.fallbackUsed).toBe(false);
+      expect(result.recommended).toMatchObject({
+        model: "covered",
+        benchmarkCount: 5,
+        passedCapabilityGate: true,
+      });
+      expect(result.ranked.find((item) => item.model === "sparse")?.passedCapabilityGate).toBe(
+        false,
+      );
+    });
+
+    it("falls back to a comparable subscription model before metered spend", () => {
+      const subscription = makeProvider({
+        instanceId: ProviderInstanceId.make("sub"),
+        driver: ProviderDriverKind.make("claudeAgent"),
+      });
+      const result = rankModelsForStep({
+        requirement: { domain: "backend", difficulty: "hard" },
+        // Two benchmarks each is below the evidence floor, so nothing passes.
+        dataset: domainDataset([
+          ["alpha", 95, 2],
+          ["beta", 92, 2],
+          ["gamma", 40, 2],
+        ]),
+        nowMs: NOW_MS,
+        candidates: [
+          makeCandidate(apiProvider, makeModel("alpha")),
+          makeCandidate(subscription, makeModel("beta")),
+          makeCandidate(apiProvider, makeModel("gamma")),
+        ],
+      });
+      expect(result.fallbackUsed).toBe(true);
+      expect(result.ranked.map((item) => item.model)).toEqual(["beta", "alpha", "gamma"]);
+      expect(result.ranked[1]!.capabilityScore).toBeGreaterThan(result.ranked[0]!.capabilityScore);
+    });
+
+    it("discounts quota that would expire unused and surcharges quota on pace to run out", () => {
+      const day = 24 * 60 * 60 * 1000;
+      const weekly = (usedPercent: number, daysLeft: number) =>
+        makeProvider({
+          instanceId: ProviderInstanceId.make(
+            `weekly_${usedPercent}_${Math.round(daysLeft * 100)}`,
+          ),
+          driver: ProviderDriverKind.make("claudeAgent"),
+          usageLimits: {
+            checkedAt: isoAtOffset(0),
+            windows: [
+              {
+                id: "weekly",
+                kind: "weekly",
+                label: "Weekly",
+                usedPercent,
+                windowDurationMins: 10_080,
+                resetsAt: isoAtOffset(daysLeft * day),
+              },
+            ],
+          },
+        });
+      const rankOn = (...providers: ReadonlyArray<ServerProvider>) =>
+        rankModelsForStep({
+          requirement: { domain: "backend", difficulty: "routine" },
+          dataset: SAMPLE_DATASET,
+          overrideRateTable: createOverrideRateTable({
+            "claude-opus-5-5": { inputCostPerMillionTokens: 5, outputCostPerMillionTokens: 25 },
+          }),
+          nowMs: NOW_MS,
+          candidates: providers.map((provider) =>
+            makeCandidate(provider, makeModel("claude-opus-5-5")),
+          ),
+        });
+      const pressure = (provider: ServerProvider) => rankOn(provider).recommended!.quotaPressure!;
+
+      const underPace = weekly(81, 1);
+      const onPace = weekly(50, 3.5);
+      expect(pressure(onPace)).toBeCloseTo(1);
+      expect(pressure(underPace)).toBeLessThan(1);
+      expect(rankOn(onPace, underPace).recommended?.providerInstanceId).toBe(underPace.instanceId);
+      expect(pressure(weekly(81, 3.3))).toBeGreaterThan(2);
+      // A fresh window's first use does not extrapolate to many times the limit.
+      expect(pressure(weekly(1, 6.99))).toBeLessThan(1);
+    });
   });
 });

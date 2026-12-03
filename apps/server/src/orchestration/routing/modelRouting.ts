@@ -95,7 +95,36 @@ const BAYESIAN_PRIOR_STRENGTH = 6;
 const UNKNOWN_EFFECTIVE_COST = Number.MAX_SAFE_INTEGER;
 // Missing telemetry gives the subscription no quota discount.
 const UNKNOWN_QUOTA_PRESSURE = 1.0;
+// Policy: pace is extrapolated from at least this share of a window, so a fresh window's
+// first requests don't project to many times the limit.
+const PACE_MIN_ELAPSED = 0.1;
+// Policy: hard steps need this many domain benchmarks, or the count of the best-covered model
+// that can clear the hard score floor when the domain has less evidence, but never fewer than the floor.
 const MIN_HARD_BENCHMARKS = 10;
+const MIN_HARD_BENCHMARKS_FLOOR = 3;
+// Policy: how far below the domain's best a model may score and still pass each gate.
+const GATE_RULES: Record<
+  ModelRoutingDifficulty,
+  { readonly floor: number; readonly spread: number }
+> = {
+  mechanical: { floor: 30, spread: 30 },
+  routine: { floor: 45, spread: 22 },
+  hard: { floor: 52, spread: 10 },
+};
+// Policy: among gate passers only those this close to the best passer compete on cost.
+const QUALITY_MARGIN: Record<ModelRoutingDifficulty, number> = {
+  mechanical: Number.POSITIVE_INFINITY,
+  routine: 8,
+  hard: 3,
+};
+// Policy: costs within the same 10% log bucket are a near-tie that capability breaks.
+const NEAR_TIE_COST_LOG = Math.log(1.1);
+// Policy: auto-routing never goes above these; higher effort needs an explicit modelSelection.
+const AUTO_EFFORT_CAP: Record<ModelRoutingDifficulty, ModelEffortLevel> = {
+  mechanical: "medium",
+  routine: "high",
+  hard: "xhigh",
+};
 
 const EFFORT_LEVEL_ORDER: ReadonlyArray<ModelEffortLevel> = [
   "none",
@@ -897,17 +926,18 @@ function evaluateUsageLimits(
       };
     }
 
-    const used = usedPercent / 100;
     const duration = windowDurationMs(window);
     const elapsed =
       hasReset && duration !== undefined ? Math.max(0, 1 - remainingMs / duration) : 1;
-    // Scale list cost by used quota versus headroom weighted by elapsed time. Unused
-    // quota gets cheaper as it nears reset and the discount vanishes as the window fills.
-    const pressure = used === 0 ? 0 : used / (used + (1 - used) * elapsed);
+    // Use it or lose it: project end-of-window use at the current pace (used + pace x
+    // remaining = used / elapsed). Squaring keeps on-pace at list price, makes quota that
+    // would expire unused cheaper, and makes quota that would run out before reset steeply dearer.
+    const projected = usedPercent / 100 / Math.max(elapsed, PACE_MIN_ELAPSED);
+    const pressure = projected ** 2;
 
     if (pressure >= worstPressure) {
       worstPressure = pressure;
-      worstSummary = summary;
+      worstSummary = `${summary}, ${Math.round(projected * 100)}% at reset on pace`;
     }
   }
 
@@ -1217,7 +1247,11 @@ export function rankModelsForStep(input: RankModelsForStepInput): ModelRoutingRe
     const carbonRates =
       carbonQuota && routePricing(input, driver, "gemini-4-carbon", estimatedInputTokens);
 
-    const effortOptions = listEffortOptions(candidate.model);
+    const effortOptions = listEffortOptions(candidate.model).filter(
+      ({ level }) =>
+        EFFORT_LEVEL_ORDER.indexOf(level) <=
+        EFFORT_LEVEL_ORDER.indexOf(AUTO_EFFORT_CAP[difficulty]),
+    );
     const ruleOption = ruleEffortOption(effortOptions, difficulty);
     const variants = effortOptions.flatMap((option) => {
       const measuredDelta =
@@ -1354,40 +1388,47 @@ export function rankModelsForStep(input: RankModelsForStepInput): ModelRoutingRe
   }
 
   type Candidate = (typeof eligible)[number];
-  const evidenceTier = (item: Candidate) => {
-    if (item.capabilityConfidence === "none" || item.benchmarkCount === 0) return 0;
-    return item.benchmarkCount < MIN_HARD_BENCHMARKS ? 1 : 2;
-  };
   const hasMeasuredCandidate = eligible.some((item) => item.capabilityConfidence === "measured");
+  const domainCoverage = Math.max(
+    ...eligible
+      .filter(
+        (item) =>
+          (!hasMeasuredCandidate || item.capabilityConfidence === "measured") &&
+          item.capabilityScore >= GATE_RULES.hard.floor,
+      )
+      .map((item) => item.benchmarkCount),
+  );
+  const requiredHardBenchmarks = Math.max(
+    MIN_HARD_BENCHMARKS_FLOOR,
+    Math.min(MIN_HARD_BENCHMARKS, domainCoverage),
+  );
+  const hasEvidence = (item: Candidate) =>
+    item.capabilityConfidence !== "none" && item.benchmarkCount > 0;
+  const evidenceTier = (item: Candidate) =>
+    !hasEvidence(item) ? 0 : item.benchmarkCount < MIN_HARD_BENCHMARKS ? 1 : 2;
   const meetsEvidenceGate = (item: Candidate) => {
     if (difficulty === "hard") {
       return (
-        evidenceTier(item) === 2 &&
+        hasEvidence(item) &&
+        item.benchmarkCount >= requiredHardBenchmarks &&
         (!hasMeasuredCandidate || item.capabilityConfidence === "measured")
       );
     }
-    return difficulty === "mechanical" || evidenceTier(item) > 0;
+    return difficulty === "mechanical" || hasEvidence(item);
   };
   const bestCapability = Math.max(
-    ...eligible.filter(meetsEvidenceGate).map((item) => item.capabilityScore),
+    ...eligible
+      .filter((item) => meetsEvidenceGate(item) && hasEvidence(item))
+      .map((item) => item.capabilityScore),
   );
 
   const modelKey = (item: Candidate) => `${item.providerInstanceId}\u0000${item.model}`;
   const passesGate = (item: Candidate): boolean => {
     if (!meetsEvidenceGate(item)) return false;
-    if (difficulty === "hard") {
-      return item.capabilityScore >= Math.max(52, bestCapability - 10);
-    }
-    if (difficulty === "routine") {
-      return item.capabilityScore >= Math.max(45, bestCapability - 22);
-    }
-    return item.capabilityConfidence === "none" || item.capabilityScore >= 15;
+    if (difficulty === "mechanical" && item.capabilityConfidence === "none") return true;
+    const { floor, spread } = GATE_RULES[difficulty];
+    return item.capabilityScore >= Math.max(floor, bestCapability - spread);
   };
-
-  const withGate = eligible.map((item) => ({
-    ...item,
-    passedCapabilityGate: passesGate(item),
-  }));
 
   // Fixed buckets keep tie-breaks transitive; "within 0.5" style thresholds are not.
   const preferStronger = (left: Candidate, right: Candidate) => {
@@ -1412,53 +1453,64 @@ export function rankModelsForStep(input: RankModelsForStepInput): ModelRoutingRe
   };
 
   const bestByModel = new Map<string, number>();
-  for (const item of withGate) {
+  for (const item of eligible) {
     const key = modelKey(item);
     bestByModel.set(key, Math.max(bestByModel.get(key) ?? -Infinity, item.capabilityScore));
   }
-  const selectable = (item: (typeof withGate)[number]) =>
-    item.passedCapabilityGate &&
+  const selectable = (item: Candidate) =>
+    passesGate(item) &&
     (difficulty !== "hard" ||
       item.capabilityScore >= bestByModel.get(modelKey(item))! - HARD_EFFORT_SCORE_TOLERANCE);
-  const bestVariants = new Map<string, (typeof withGate)[number]>();
-  for (const item of withGate) {
-    const key = modelKey(item);
-    const previous = bestVariants.get(key);
-    if (!previous) {
-      bestVariants.set(key, item);
-      continue;
-    }
-    const effortComparison =
-      EFFORT_LEVEL_ORDER.indexOf(item.effortLevel ?? "none") -
-      EFFORT_LEVEL_ORDER.indexOf(previous.effortLevel ?? "none");
-    const comparison =
-      Number(selectable(previous)) - Number(selectable(item)) ||
-      (selectable(item)
-        ? (difficulty === "hard" ? item.effectiveCost - previous.effectiveCost : 0) ||
-          effortComparison
-        : previous.capabilityScore - item.capabilityScore || preferStronger(item, previous));
-    if (comparison < 0) bestVariants.set(key, item);
-  }
-
+  const margin = QUALITY_MARGIN[difficulty];
+  const [passing, failing] = eligible.reduce<[Array<Candidate>, Array<Candidate>]>(
+    (groups, item) => {
+      groups[selectable(item) ? 0 : 1].push(item);
+      return groups;
+    },
+    [[], []],
+  );
+  const bestPassing = Math.max(...passing.map((item) => item.capabilityScore));
+  const bestFailing = Math.max(
+    ...failing.filter((item) => !passesGate(item)).map((item) => item.capabilityScore),
+  );
+  const withinMargin = (item: Candidate) =>
+    item.capabilityScore >= (selectable(item) ? bestPassing : bestFailing) - margin;
+  const costBucket = (item: Candidate) =>
+    item.effectiveCost > 0
+      ? Math.round(Math.log(item.effectiveCost) / NEAR_TIE_COST_LOG)
+      : Number.MIN_SAFE_INTEGER;
   const unknownPrice = (item: Candidate) => item.estimatedCostUsd === undefined;
-  const compareEvidenceAndPrice = (left: Candidate, right: Candidate) =>
-    evidenceTier(right) - evidenceTier(left) ||
-    Number(unknownPrice(left)) - Number(unknownPrice(right));
-  const variants = [...bestVariants.values()];
-  const sorted = variants
-    .filter((item) => item.passedCapabilityGate)
-    .toSorted(
-      (left, right) =>
-        compareEvidenceAndPrice(left, right) ||
-        left.effectiveCost - right.effectiveCost ||
-        preferStronger(left, right),
-    );
-  sorted.push(...variants.filter((item) => !item.passedCapabilityGate).sort(preferStronger));
+  const byQualityThenCost = (left: Candidate, right: Candidate) =>
+    Number(withinMargin(right)) - Number(withinMargin(left)) ||
+    Number(hasEvidence(right)) - Number(hasEvidence(left)) ||
+    Number(unknownPrice(left)) - Number(unknownPrice(right)) ||
+    costBucket(left) - costBucket(right) ||
+    preferStronger(left, right);
+  // Fallback ranks by capability, but metered spend loses to a comparable subscription.
+  const subscriptionFirst = (left: Candidate, right: Candidate) =>
+    withinMargin(left) && withinMargin(right)
+      ? Number(right.billingMode === "subscription") - Number(left.billingMode === "subscription")
+      : 0;
+  const byFallbackCapability = (left: Candidate, right: Candidate) =>
+    Number(withinMargin(right)) - Number(withinMargin(left)) ||
+    subscriptionFirst(left, right) ||
+    preferStronger(left, right);
+
+  // Each model is represented by its first variant in rank order.
+  const seenModels = new Set<string>();
+  const sorted = [
+    ...passing.toSorted(byQualityThenCost),
+    ...failing.toSorted(byFallbackCapability),
+  ].filter((item) => {
+    const key = modelKey(item);
+    if (seenModels.has(key)) return false;
+    seenModels.add(key);
+    return true;
+  });
 
   const ranked: Array<ModelRoutingCandidate> = sorted.map((item) => {
-    const gateNote = item.passedCapabilityGate
-      ? `passes ${difficulty}`
-      : `below ${difficulty} gate`;
+    const passedCapabilityGate = passesGate(item);
+    const gateNote = passedCapabilityGate ? `passes ${difficulty}` : `below ${difficulty} gate`;
     const confNote =
       item.capabilityConfidence === "measured"
         ? `${item.benchmarkCount} benchmarks`
@@ -1496,7 +1548,7 @@ export function rankModelsForStep(input: RankModelsForStepInput): ModelRoutingRe
         ? { recommendedOptions: item.recommendedOptions }
         : {}),
       effectiveCost: item.effectiveCost,
-      passedCapabilityGate: item.passedCapabilityGate,
+      passedCapabilityGate,
       isFavorite: item.isFavorite,
       isInheritedProvider: item.isInheritedProvider,
       reason,
