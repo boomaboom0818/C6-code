@@ -53,11 +53,54 @@ export const ModelBenchmarkScore = Schema.Struct({
 });
 export type ModelBenchmarkScore = typeof ModelBenchmarkScore.Type;
 
+const ModelRateEvidence = Schema.Struct({
+  input: Schema.optional(NonNegativeNumber),
+  output: Schema.optional(NonNegativeNumber),
+  cachedInput: Schema.optional(NonNegativeNumber),
+  sourceUrl: TrimmedNonEmptyString,
+  asOf: TrimmedNonEmptyString,
+});
+
 export const ModelSpecMetadata = Schema.Struct({
   supportsVision: Schema.optional(Schema.Boolean),
   contextWindowTokens: Schema.optional(NonNegativeInt),
   /** Relative output-token verbosity multiplier vs median model (1.0 = median, 2.0 = uses 2x tokens). */
   verbosityMultiplier: Schema.optional(NonNegativeNumber),
+  /** USD per million tokens for the named provider's route. */
+  pricing: Schema.optional(
+    Schema.Struct({
+      ...ModelRateEvidence.fields,
+      driver: ProviderDriverKind,
+      longContext: Schema.optional(
+        Schema.Struct({
+          ...ModelRateEvidence.fields,
+          minInputTokens: NonNegativeInt,
+        }),
+      ),
+    }),
+  ),
+  freeRoute: Schema.optional(
+    Schema.Struct({
+      driver: ProviderDriverKind,
+      sourceUrl: TrimmedNonEmptyString,
+      asOf: TrimmedNonEmptyString,
+    }),
+  ),
+  codexAllowance: Schema.optional(
+    Schema.Struct({
+      min: NonNegativeInt,
+      max: NonNegativeInt,
+      sourceUrl: TrimmedNonEmptyString,
+      asOf: TrimmedNonEmptyString,
+    }),
+  ),
+  antigravityQuota: Schema.optional(
+    Schema.Struct({
+      relativeToCarbon: NonNegativeNumber,
+      sourceUrl: TrimmedNonEmptyString,
+      asOf: TrimmedNonEmptyString,
+    }),
+  ),
 });
 export type ModelSpecMetadata = typeof ModelSpecMetadata.Type;
 
@@ -66,7 +109,7 @@ export const ModelBenchmarkDataset = Schema.Struct({
   scores: Schema.Array(ModelBenchmarkScore),
   /** Maps an alias or newly released model slug to a canonical benchmark model ID. */
   modelAliases: Schema.optional(Schema.Record(TrimmedNonEmptyString, TrimmedNonEmptyString)),
-  /** Optional modality and context-window metadata keyed by canonical model ID. */
+  /** Optional modality, context-window, and routing metadata keyed by model ID. */
   modelSpecs: Schema.optional(Schema.Record(TrimmedNonEmptyString, ModelSpecMetadata)),
 });
 export type ModelBenchmarkDataset = typeof ModelBenchmarkDataset.Type;
@@ -85,6 +128,8 @@ export const ModelRoutingStepRequirement = Schema.Struct({
   domain: TrimmedNonEmptyString,
   difficulty: Schema.optional(ModelRoutingDifficulty),
   estimatedInputTokens: Schema.optional(NonNegativeInt),
+  /** The cached subset of estimatedInputTokens. Treat input as uncached when omitted. */
+  estimatedCachedInputTokens: Schema.optional(NonNegativeInt),
   estimatedOutputTokens: Schema.optional(NonNegativeInt),
   requiredContextTokens: Schema.optional(NonNegativeInt),
   requireVision: Schema.optional(Schema.Boolean),

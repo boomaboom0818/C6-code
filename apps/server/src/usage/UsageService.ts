@@ -172,7 +172,10 @@ export class UsageService extends Context.Service<
   {
     readonly readSummary: (input: UsageSummaryInput) => Effect.Effect<UsageSummary, UsageReadError>;
     readonly refreshRates: Effect.Effect<UsagePricing>;
-    readonly getRateTable: Effect.Effect<RateTable>;
+    readonly getRateTable: Effect.Effect<{
+      readonly rateTable: RateTable;
+      readonly rateTableFetchedAtMs?: number;
+    }>;
   }
 >()("t3/usage/UsageService") {}
 
@@ -1351,7 +1354,10 @@ export const make = Effect.gen(function* () {
   });
 
   const getRateTable = loadSavedRates.pipe(
-    Effect.map(() => rates),
+    Effect.map(() => ({
+      rateTable: rates,
+      ...(ratesFetchedAtMs === null ? {} : { rateTableFetchedAtMs: ratesFetchedAtMs }),
+    })),
     Effect.withSpan("UsageService.getRateTable"),
   );
 

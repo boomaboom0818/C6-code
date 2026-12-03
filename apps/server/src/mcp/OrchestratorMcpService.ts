@@ -87,6 +87,7 @@ import {
   collectHubUsageWindowsForProvider,
   extractVerificationHistory,
   rankModelsForStep,
+  reservePlanQuota,
   type RoutingCandidateInput,
 } from "../orchestration/routing/modelRouting.ts";
 import * as UsageLimitSources from "../usage/UsageLimitSources.ts";
@@ -1795,6 +1796,7 @@ const make = Effect.gen(function* () {
     readonly skipProjectEnablementFilter?: boolean;
     /** A retry replays its accepted command; refusing it here would lose that replay. */
     readonly skipAgentModeRefusal?: boolean;
+    readonly planStep?: boolean;
   }): Effect.fn.Return<ResolvedTarget, OrchestratorMcpFailure> {
     const requestedInstanceId = input.target?.providerInstanceId;
     const requestedDriver = input.target?.driverKind;
@@ -1906,11 +1908,20 @@ const make = Effect.gen(function* () {
       instanceId === inheritedSelection.instanceId &&
       (advertised?.slug ?? model) ===
         (advertisedModel(provider, inheritedSelection.model)?.slug ?? inheritedSelection.model);
-    let options = inheritsOptions
-      ? knownOptions(
-          withLegacyUltracodeEffort(descriptors, inheritedSelection.options),
-          descriptors,
+    const inheritedOptions = input.planStep
+      ? inheritedSelection.options?.filter(
+          ({ id, value }) =>
+            !(id === "fastMode" && value === true) &&
+            !(id === "ultracode" && value === true) &&
+            !(
+              id === "serviceTier" &&
+              (value === "priority" || value === "fast" || value === "ultrafast")
+            ) &&
+            !(id === "effort" && value === "ultracode"),
         )
+      : inheritedSelection.options;
+    let options = inheritsOptions
+      ? knownOptions(withLegacyUltracodeEffort(descriptors, inheritedOptions), descriptors)
       : undefined;
     if (requestedOptions !== undefined || antigravityTarget !== undefined) {
       const selections = new Map(
@@ -2539,9 +2550,8 @@ const make = Effect.gen(function* () {
     return task;
   });
 
-  const rankModelsForCaller = Effect.fn("OrchestratorMcpService.rankModelsForCaller")(
+  const loadRoutingInputs = Effect.fn("OrchestratorMcpService.loadRoutingInputs")(
     function* (params: {
-      readonly requirement: Parameters<typeof rankModelsForStep>[0]["requirement"];
       readonly providers: ReadonlyArray<ServerProvider>;
       readonly parent:
         | {
@@ -2558,8 +2568,8 @@ const make = Effect.gen(function* () {
       const hubSnapshots = Option.isSome(usageLimitSources)
         ? yield* usageLimitSources.value.current.pipe(Effect.orElseSucceed(() => []))
         : [];
-      const rateTable = Option.isSome(usageService)
-        ? yield* usageService.value.getRateTable.pipe(Effect.orElseSucceed(() => undefined))
+      const pricing = Option.isSome(usageService)
+        ? yield* usageService.value.getRateTable
         : undefined;
       const inherited = params.parent?.thread.modelSelection;
       const candidates: Array<RoutingCandidateInput> = [];
@@ -2599,15 +2609,14 @@ const make = Effect.gen(function* () {
 
       const nowMs = yield* Clock.currentTimeMillis;
       const verificationHistory = extractVerificationHistory(params.parent?.plans);
-      return rankModelsForStep({
-        requirement: params.requirement,
+      return {
         candidates,
         dataset: loadMergedBenchmarkDataset(params.settings.modelBenchmarkOverrides),
-        ...(rateTable !== undefined ? { rateTable } : {}),
+        ...pricing,
         overrideRateTable: createOverrideRateTable(params.settings.usagePriceOverrides),
         ...(verificationHistory.length > 0 ? { verificationHistory } : {}),
         nowMs,
-      });
+      };
     },
   );
 
@@ -2678,6 +2687,7 @@ const make = Effect.gen(function* () {
             },
             providers,
             cwd,
+            planStep: true,
           }).pipe(Effect.map((target) => target.modelSelection));
         if (operation.action === "create") {
           const settings = yield* serverSettings.getSettings.pipe(
@@ -2686,6 +2696,21 @@ const make = Effect.gen(function* () {
             ),
           );
           const orchestrationCapableInstanceIds = yield* loadOrchestrationCapableInstanceIds();
+          const routingInputs = operation.steps.some((step) => step.modelSelection === undefined)
+            ? yield* loadRoutingInputs({
+                providers,
+                parent,
+                settings,
+                orchestrationCapableInstanceIds,
+              })
+            : undefined;
+          const hasWindows = routingInputs?.candidates.some(
+            ({ provider }) => (provider.usageLimits?.windows.length ?? 0) > 0,
+          );
+          const usageHistory = hasWindows
+            ? yield* loadThreadRecords(threadId, ["providerThreads", "providerTurns"])
+            : { providerThreads: [], providerTurns: [] };
+          const plannedQuotaUsage = new Map<string, number>();
           const steps = yield* Effect.forEach(operation.steps, (step) =>
             Effect.gen(function* () {
               if (step.modelSelection !== undefined) {
@@ -2707,13 +2732,12 @@ const make = Effect.gen(function* () {
                   isolation: step.isolation,
                 };
               }
-              const ranked = yield* rankModelsForCaller({
-                requirement: step.routing ?? { domain: "general", difficulty: "routine" },
-                providers,
-                parent,
-                settings,
-                orchestrationCapableInstanceIds,
-              });
+              const routing = {
+                ...routingInputs!,
+                requirement: step.routing ?? { domain: "general", difficulty: "routine" as const },
+                plannedQuotaUsage,
+              };
+              const ranked = rankModelsForStep(routing);
               if (ranked.recommended === null) {
                 return yield* failure(
                   "invalid_request",
@@ -2727,6 +2751,7 @@ const make = Effect.gen(function* () {
                   ? { options: ranked.recommended.recommendedOptions }
                   : {}),
               });
+              reservePlanQuota(routing, ranked.recommended, usageHistory, plannedQuotaUsage);
               return {
                 id: step.id,
                 text: step.text,
@@ -3228,12 +3253,14 @@ const make = Effect.gen(function* () {
       const searchTerms = input.search?.toLowerCase().split(/\s+/).filter(Boolean) ?? [];
       const recommendations =
         input.recommend !== undefined
-          ? yield* rankModelsForCaller({
+          ? rankModelsForStep({
+              ...(yield* loadRoutingInputs({
+                providers,
+                parent,
+                settings,
+                orchestrationCapableInstanceIds,
+              })),
               requirement: input.recommend,
-              providers,
-              parent,
-              settings,
-              orchestrationCapableInstanceIds,
             })
           : undefined;
       return {
@@ -3385,6 +3412,7 @@ const make = Effect.gen(function* () {
         cwd: yield* parentWorkspaceCwd(parent),
         skipProjectEnablementFilter: isRetryOfAcceptedDelegation,
         skipAgentModeRefusal: isRetryOfAcceptedDelegation,
+        planStep: input.planStep !== undefined,
       });
       const runtimeMode = yield* resolveRuntimeMode(
         parent.thread.runtimeMode,

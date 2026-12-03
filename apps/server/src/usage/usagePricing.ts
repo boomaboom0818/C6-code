@@ -11,6 +11,7 @@ export interface TokenRates {
   readonly inputCostPerToken: number;
   readonly outputCostPerToken: number;
   readonly cacheReadCostPerToken: number;
+  readonly hasExplicitCacheReadRate?: boolean;
   readonly cacheCreationCostPerToken: number;
   /** Cache writes with a 1-hour TTL; the 5-minute rate when unpublished. */
   readonly cacheCreation1hCostPerToken: number;
@@ -49,6 +50,9 @@ export function createOverrideRateTable(
           outputCostPerToken: prices.outputCostPerMillionTokens / 1_000_000,
           cacheReadCostPerToken:
             (prices.cacheReadCostPerMillionTokens ?? prices.inputCostPerMillionTokens) / 1_000_000,
+          ...(prices.cacheReadCostPerMillionTokens === undefined
+            ? {}
+            : { hasExplicitCacheReadRate: true }),
           cacheCreationCostPerToken,
           cacheCreation1hCostPerToken: cacheCreationCostPerToken,
           fast: null,
@@ -93,6 +97,9 @@ function readTokenRates(
     inputCostPerToken: input,
     outputCostPerToken: output,
     cacheReadCostPerToken: cacheRate("cache_read_input_token_cost", "cacheReadCostPerToken"),
+    ...(finiteNumber(entry[`cache_read_input_token_cost${suffix}`]) === null
+      ? {}
+      : { hasExplicitCacheReadRate: true }),
     cacheCreationCostPerToken,
     cacheCreation1hCostPerToken: cacheRate(
       "cache_creation_input_token_cost_above_1hr",

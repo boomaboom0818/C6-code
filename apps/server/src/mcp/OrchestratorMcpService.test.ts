@@ -9,6 +9,7 @@ import {
   isLiveSubagentShell,
   MessageId,
   NodeId,
+  PlanId,
   ORCHESTRATOR_MCP_RUNNING_TASK_NEXT,
   type OrchestratorMcpCapabilitiesResult,
   type OrchestratorMcpListScheduledTasksInput,
@@ -1676,6 +1677,205 @@ describe("OrchestratorMcpService provider resolution", () => {
     runtimeRequests: [],
     turnItems: [],
   } as unknown as OrchestrationV2ThreadProjection;
+
+  it.effect.each(["projected quota", "premium options"] as const)(
+    "accounts for %s when creating routed plan steps",
+    (scenario) =>
+      Effect.gen(function* () {
+        const at = (date: string) => DateTime.makeUnsafe(Date.parse(date));
+        yield* TestClock.setTime(Date.parse("2026-12-03T12:00:00Z"));
+        const planId = PlanId.make("plan:routing");
+        const model = "gpt-6.2-sol";
+        const premiumOptions = [
+          { id: "fastMode", value: true },
+          { id: "ultracode", value: true },
+          { id: "serviceTier", value: "priority" },
+        ] as const;
+        const effort = { id: "effort", value: "low" };
+        const parent = parentProjection([], {
+          instanceId: codexInstanceId,
+          model,
+          options: premiumOptions,
+        });
+        const providerThreadId = ProviderThreadId.make("provider-thread:routing");
+        const backup = ProviderInstanceId.make("codex-backup");
+        const checkedAt = "2026-12-03T12:00:00.000Z";
+        const provider = providerSnapshot({
+          instanceId: codexInstanceId,
+          driver: ProviderDriverKind.make("codex"),
+          model,
+        });
+        const commands: Array<
+          Extract<OrchestrationV2ServerCommand, { type: "orchestration.plan" }>["mutation"]
+        > = [];
+        const dependencies = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadRecords: () =>
+              Effect.succeed({
+                ...parent,
+                providerThreads: [{ id: providerThreadId, providerInstanceId: codexInstanceId }],
+                providerTurns: [
+                  {
+                    providerThreadId,
+                    model,
+                    startedAt: at("2026-12-03T08:00:00Z"),
+                    completedAt: at("2026-12-03T09:00:00Z"),
+                    turnTokenUsage: {
+                      usageStatus: "complete",
+                      inputTokens: 1_000_000,
+                      outputTokens: 0,
+                    },
+                  },
+                ],
+              } as unknown as OrchestrationV2ThreadProjection),
+            getPlan: () =>
+              Effect.succeed({
+                id: planId,
+                kind: "todo_list",
+                status: "active",
+                steps: [],
+                threadId: parentThreadId,
+                runId: parentRunId,
+                nodeId: parentNodeId,
+                orchestration: { revision: 1, maxConcurrent: 1, maxAttempts: 1 },
+              }),
+            dispatch: (command) =>
+              Effect.sync(() => {
+                if (command.type === "orchestration.plan") commands.push(command.mutation);
+                return { sequence: 1, storedEvents: [] } as never;
+              }),
+          }),
+          ServerSettings.layerTest({
+            providerInstances: {
+              [codexInstanceId]: { driver: "codex", enabled: true },
+              [backup]: { driver: "codex", enabled: true },
+            },
+          }),
+          providerRegistryLayer([
+            {
+              ...provider,
+              models: [
+                {
+                  slug: model,
+                  name: model,
+                  isCustom: false,
+                  capabilities: {
+                    optionDescriptors: [
+                      {
+                        id: "effort",
+                        label: "Effort",
+                        type: "select",
+                        options: [{ id: "low", label: "Low" }],
+                      },
+                      { id: "fastMode", label: "Fast", type: "boolean" },
+                      { id: "ultracode", label: "Ultracode", type: "boolean" },
+                      {
+                        id: "serviceTier",
+                        label: "Service tier",
+                        type: "select",
+                        options: [{ id: "priority", label: "Priority" }],
+                      },
+                    ],
+                  },
+                },
+              ],
+              ...(scenario === "projected quota"
+                ? {
+                    usageLimits: {
+                      checkedAt,
+                      windows: [
+                        {
+                          id: "weekly",
+                          kind: "weekly",
+                          label: "Weekly",
+                          usedPercent: 94,
+                          resetsAt: "2026-12-04T12:00:00.000Z",
+                        },
+                      ],
+                    },
+                  }
+                : {}),
+            },
+            ...(scenario === "projected quota"
+              ? [
+                  {
+                    ...providerSnapshot({
+                      instanceId: backup,
+                      driver: provider.driver,
+                      model: "gpt-6.2-astra",
+                    }),
+                  },
+                ]
+              : []),
+          ]),
+          adapterRegistryLayer([codexInstanceId, backup]),
+          Layer.mock(ProjectService.ProjectService)({ getById: () => Effect.succeedNone }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+          Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+        );
+        yield* Effect.gen(function* () {
+          const service = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const step = {
+            id: "first",
+            text: "First",
+            prompt: "Inspect the change",
+            acceptance: "Evidence",
+            dependsOn: [],
+            isolation: "shared" as const,
+            routing: {
+              domain: "coding",
+              difficulty: "mechanical" as const,
+              estimatedInputTokens: 10_000,
+              estimatedOutputTokens: 0,
+            },
+          };
+          yield* service.taskPlan(scope, {
+            operation: {
+              action: "create",
+              planId,
+              maxConcurrent: 1,
+              maxAttempts: 1,
+              steps: [
+                step,
+                {
+                  ...step,
+                  id: "second",
+                  ...(scenario === "premium options"
+                    ? {
+                        modelSelection: {
+                          instanceId: codexInstanceId,
+                          model,
+                          options: [premiumOptions[0]],
+                        },
+                        rationale: "Use the explicitly requested fast mode",
+                      }
+                    : {}),
+                },
+                ...(scenario === "projected quota" ? [{ ...step, id: "third" }] : []),
+              ],
+            },
+          });
+          const mutation = commands[0];
+          assert(mutation?.action === "create");
+          const selections = mutation.steps.map((item) => item.modelSelection);
+          if (scenario === "projected quota") {
+            assert.deepEqual(
+              selections.map((item) => item.instanceId),
+              [codexInstanceId, codexInstanceId, backup],
+            );
+            assert.include(mutation.steps[1]!.rationale, "94.9% weekly projected used");
+          } else {
+            assert.deepEqual(
+              selections.map((item) => item.options),
+              [[effort], [premiumOptions[0]]],
+            );
+          }
+        }).pipe(Effect.provide(layerOrchestratorService.pipe(Layer.provide(dependencies))));
+      }),
+  );
 
   it.effect.each([
     "parent completion",
@@ -5133,6 +5333,12 @@ describe("OrchestratorMcpService provider resolution", () => {
             expected: { ...inherited, options: [...override, inherited.options[1]] },
           },
           {
+            name: "dispatch a saved plan step",
+            target: { model: inherited.model, options: override },
+            planStep: { planId: PlanId.make("plan:saved"), stepId: "step" },
+            expected: { ...inherited, options: override },
+          },
+          {
             name: "clear with array",
             target: { options: [] },
             expected: { ...inherited, options: [] },
@@ -5318,6 +5524,7 @@ describe("OrchestratorMcpService provider resolution", () => {
             yield* service.delegateTask(scope, {
               task: "Review the change.",
               target: yield* decodeTarget(testCase.target),
+              ...("planStep" in testCase ? { planStep: testCase.planStep } : {}),
               mode: "async",
               clientRequestId: testCase.name,
             });
