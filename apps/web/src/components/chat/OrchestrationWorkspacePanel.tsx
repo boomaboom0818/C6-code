@@ -155,15 +155,15 @@ export function OrchestrationWorkspacePanel(props: {
   const activeNodes = view === "graph" ? graphNodes : visibleNodes;
   const selectedNode = activeNodes.find((node) => node.id === selectedNodeId) ?? null;
   const statuses = {
-    planned: gt("Planned"),
-    pending: gt("Pending"),
-    running: gt("Running"),
-    waiting: gt("Waiting"),
-    blocked: gt("Blocked"),
-    completed: gt("Verified"),
-    failed: gt("Failed"),
-    cancelled: gt("Cancelled"),
-    interrupted: gt("Interrupted"),
+    planned: gt`Planned`,
+    pending: gt`Pending`,
+    running: gt`Running`,
+    waiting: gt`Waiting`,
+    blocked: gt`Blocked`,
+    completed: gt`Verified`,
+    failed: gt`Failed`,
+    cancelled: gt`Cancelled`,
+    interrupted: gt`Interrupted`,
   };
   const changePlan = async (action: "pause" | "resume" | "cancel") => {
     if (!plan?.orchestration || busy || !canControl) return;
@@ -178,8 +178,7 @@ export function OrchestrationWorkspacePanel(props: {
         commandId: CommandId.make(randomUUID()),
       },
     }).finally(() => setBusy(false));
-    if (result._tag === "Failure")
-      setControlError(gt("Could not update orchestration. Try again."));
+    if (result._tag === "Failure") setControlError(gt`Could not update orchestration. Try again.`);
   };
   const stopWorker = async () => {
     if (!selectedNode?.subagentId || busy || !canStop) return;
@@ -192,7 +191,7 @@ export function OrchestrationWorkspacePanel(props: {
         subagentId: NodeId.make(selectedNode.subagentId),
       },
     }).finally(() => setBusy(false));
-    if (result._tag === "Failure") setControlError(gt("Could not stop worker. Try again."));
+    if (result._tag === "Failure") setControlError(gt`Could not stop worker. Try again.`);
   };
   const openWorker = (threadId: ThreadId, intent: SideThreadOpenIntent) =>
     openSideThread({
@@ -204,7 +203,7 @@ export function OrchestrationWorkspacePanel(props: {
     });
   const renderTaskDetails = (selectedNode: OrchestrationWorkspaceNode) => {
     return (
-      <section className="space-y-3 border-t border-border pt-4" aria-label={gt("Task details")}>
+      <section className="space-y-3 border-t border-border pt-4" aria-label={gt`Task details`}>
         <Button size="xs" variant="ghost" onClick={() => setSelectedNodeId(null)}>
           <T>Close details</T>
         </Button>
@@ -214,16 +213,16 @@ export function OrchestrationWorkspacePanel(props: {
         <p className="text-xs">{statuses[selectedNode.status]}</p>
         <p className="text-xs text-muted-foreground">
           {selectedNode.dependsOnIds.length
-            ? gt("Depends on: {deps}", { deps: selectedNode.dependsOnIds.join(", ") })
+            ? gt`Depends on: ${{ deps: selectedNode.dependsOnIds.join(", ") }}`
             : selectedNode.dependenciesKnown
-              ? gt("Independent task")
-              : gt("Dependencies not reported")}
+              ? gt`Independent task`
+              : gt`Dependencies not reported`}
         </p>
         <div className="space-y-1">
           <p className="text-xs font-medium">
             <T>Model and routing reason</T>
           </p>
-          <p>{selectedNode.assignedModel.modelName ?? gt("Unassigned")}</p>
+          <p>{selectedNode.assignedModel.modelName ?? gt`Unassigned`}</p>
           <p className="text-xs text-muted-foreground">{selectedNode.recommendation.rationale}</p>
         </div>
         {selectedNode.nextRoute ? (
@@ -275,10 +274,8 @@ export function OrchestrationWorkspacePanel(props: {
         ) : null}
         <p className="text-xs text-muted-foreground">
           {selectedNode.usage
-            ? gt("{tokens} worker tokens reported", {
-                tokens: selectedNode.usage.totalTokens.toLocaleString(),
-              })
-            : gt("Token usage not reported")}
+            ? gt`${{ tokens: selectedNode.usage.totalTokens.toLocaleString() }} worker tokens reported`
+            : gt`Token usage not reported`}
         </p>
         {selectedNode.branch || selectedNode.worktreePath ? (
           <p className="break-all text-xs text-muted-foreground">
@@ -316,10 +313,7 @@ export function OrchestrationWorkspacePanel(props: {
             {selectedNode.attempts.map((attempt, index) => (
               <div key={attempt.taskId} className="space-y-1 rounded-md border border-border p-2">
                 <p className="text-xs">
-                  {gt("Attempt {number}: {model}", {
-                    number: index + 1,
-                    model: attempt.modelSelection.model,
-                  })}
+                  {gt`Attempt ${{ number: index + 1 }}: ${{ model: attempt.modelSelection.model }}`}
                 </p>
                 <p className="text-xs text-muted-foreground">{attempt.rationale}</p>
                 {attempt.childThreadId ? (
@@ -353,10 +347,10 @@ export function OrchestrationWorkspacePanel(props: {
         {plan?.orchestration ? (
           <Badge variant={plan.status === "completed" ? "success" : "secondary"} size="sm">
             {plan.status === "completed"
-              ? gt("Verified")
+              ? gt`Verified`
               : plan.status === "draft"
-                ? gt("Paused")
-                : gt("Active")}
+                ? gt`Paused`
+                : gt`Active`}
           </Badge>
         ) : null}
       </div>
@@ -365,10 +359,7 @@ export function OrchestrationWorkspacePanel(props: {
           {plan?.orchestration ? (
             <div className="space-y-2">
               <p className="text-xs text-muted-foreground">
-                {gt("Up to {concurrent} workers, {attempts} attempts per task", {
-                  concurrent: plan.orchestration.maxConcurrent,
-                  attempts: plan.orchestration.maxAttempts,
-                })}
+                {gt`Up to ${{ concurrent: plan.orchestration.maxConcurrent }} workers, ${{ attempts: plan.orchestration.maxAttempts }} attempts per task`}
               </p>
               {plan.status !== "completed" ? (
                 <div className="flex flex-wrap gap-2">
@@ -378,7 +369,7 @@ export function OrchestrationWorkspacePanel(props: {
                     disabled={!canControl || busy}
                     onClick={() => void changePlan(plan.status === "draft" ? "resume" : "pause")}
                   >
-                    {plan.status === "draft" ? gt("Resume dispatch") : gt("Pause dispatch")}
+                    {plan.status === "draft" ? gt`Resume dispatch` : gt`Pause dispatch`}
                   </Button>
                   <Button
                     size="xs"
@@ -421,12 +412,9 @@ export function OrchestrationWorkspacePanel(props: {
           ) : (
             <>
               <p className="text-xs text-muted-foreground">
-                {gt("{dispatched} dispatched, {planned} planned", {
-                  dispatched: state.summary.dispatchedCount,
-                  planned: state.summary.plannedOnlyCount,
-                })}
+                {gt`${{ dispatched: state.summary.dispatchedCount }} dispatched, ${{ planned: state.summary.plannedOnlyCount }} planned`}
               </p>
-              <div className="flex flex-wrap gap-1" role="group" aria-label={gt("Filter tasks")}>
+              <div className="flex flex-wrap gap-1" role="group" aria-label={gt`Filter tasks`}>
                 <Button
                   size="xs"
                   variant={filter === "all" ? "secondary" : "ghost"}
@@ -452,7 +440,7 @@ export function OrchestrationWorkspacePanel(props: {
               <div
                 className="flex flex-wrap items-center gap-1"
                 role="group"
-                aria-label={gt("Task view")}
+                aria-label={gt`Task view`}
               >
                 <Button
                   size="xs"
@@ -479,7 +467,7 @@ export function OrchestrationWorkspacePanel(props: {
                   onSelect={(id) => setSelectedNodeId(id === selectedNodeId ? null : id)}
                 />
               ) : (
-                <div className="space-y-2" aria-label={gt("Tasks")}>
+                <div className="space-y-2" aria-label={gt`Tasks`}>
                   {visibleNodes.map((node) => (
                     <button
                       key={node.id}
@@ -502,17 +490,17 @@ export function OrchestrationWorkspacePanel(props: {
                           {node.dependenciesKnown
                             ? statuses[node.status]
                             : node.status === "completed"
-                              ? gt("Completed")
+                              ? gt`Completed`
                               : statuses[node.status]}
                           {" · "}
-                          {node.assignedModel.modelName ?? gt("Unassigned")}
+                          {node.assignedModel.modelName ?? gt`Unassigned`}
                         </p>
                         <p className="text-xs text-muted-foreground">
                           {node.dependsOnIds.length
-                            ? gt("Depends on: {deps}", { deps: node.dependsOnIds.join(", ") })
+                            ? gt`Depends on: ${{ deps: node.dependsOnIds.join(", ") }}`
                             : node.dependenciesKnown
-                              ? gt("Independent task")
-                              : gt("Dependencies not reported")}
+                              ? gt`Independent task`
+                              : gt`Dependencies not reported`}
                         </p>
                       </div>
                     </button>
@@ -578,7 +566,7 @@ export function TaskGraphView({
     <div
       data-testid="task-graph-canvas"
       className="min-h-40 min-w-0 flex-1 overflow-auto"
-      aria-label={gt("Task graph")}
+      aria-label={gt`Task graph`}
     >
       <div
         className="relative"
@@ -626,7 +614,7 @@ export function TaskGraphView({
                 className={cn("text-muted-foreground", edge.unrouted && "pointer-events-auto")}
               >
                 {edge.unrouted ? (
-                  <title>{gt("There is no clear path between these tasks.")}</title>
+                  <title>{gt`There is no clear path between these tasks.`}</title>
                 ) : null}
               </path>
             );
@@ -663,7 +651,7 @@ export function TaskGraphView({
                 </span>
                 {node.attemptCount != null ? (
                   <span className="text-xs text-muted-foreground">
-                    {gt("{count} attempts", { count: node.attemptCount })}
+                    {gt`${{ count: node.attemptCount }} attempts`}
                   </span>
                 ) : null}
               </span>

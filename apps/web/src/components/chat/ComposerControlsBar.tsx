@@ -234,7 +234,7 @@ export function ComposerControlsBar(props: {
         MODEL_TRIGGER_STATES,
         composerControlsCollapsed ? "min-w-13 shrink text-xs!" : "min-w-13",
       )}
-      {...(autoRouteEnabled ? { triggerLabel: gt("Orchestrate") } : {})}
+      {...(autoRouteEnabled ? { triggerLabel: gt`Orchestrate` } : {})}
       triggerSuffix={effort.suffix}
       triggerDetail={effort.detail}
       triggerShortcuts={
@@ -260,10 +260,8 @@ export function ComposerControlsBar(props: {
                   onPromptEdit(removeOrchestrationRequest);
                   toastManager.add({
                     type: "info",
-                    title: gt("Orchestration enabled"),
-                    description: gt(
-                      "The selected model will coordinate. Pick any model in this menu to change the coordinator.",
-                    ),
+                    title: gt`Orchestration enabled`,
+                    description: gt`The selected model will coordinate. Pick any model in this menu to change the coordinator.`,
                   });
                 }
               : undefined
@@ -298,7 +296,7 @@ export function ComposerControlsBar(props: {
       className="shrink-0"
     >
       <CircleAlertIcon className="size-4" />
-      {providerSetupInstanceId ? gt("Open provider settings") : gt("No provider available")}
+      {providerSetupInstanceId ? gt`Open provider settings` : gt`No provider available`}
     </ComposerControl>
   ) : (
     <>

@@ -15,9 +15,13 @@ const decodeThreadWaitResult = Schema.decodeUnknownSync(OrchestratorMcpThreadWai
 const decodeTaskPlan = Schema.decodeUnknownSync(OrchestratorMcpTaskPlanInput);
 
 describe("orchestrator MCP contracts", () => {
-  it("preserves Unicode whitespace in a thread import bundle's branch name", () => {
-    const schema = Schema.Struct({ bundle: OrchestratorMcpThreadImportInput.fields.bundle });
+  it("preserves Unicode whitespace in thread import branch names", () => {
+    const schema = Schema.Struct({
+      branch: OrchestratorMcpThreadImportInput.fields.branch,
+      bundle: OrchestratorMcpThreadImportInput.fields.bundle,
+    });
     const request = {
+      branch: "\u00a0topic\u00a0",
       bundle: {
         attachmentId: "bundle",
         branch: "\u00a0topic\u00a0",
@@ -27,6 +31,10 @@ describe("orchestrator MCP contracts", () => {
     };
     expect(Schema.encodeSync(schema)(request)).toEqual(request);
     expect(Schema.decodeSync(schema)(request)).toEqual(request);
+
+    const unicodeWhitespaceOnly = { branch: "\u00a0" };
+    expect(Schema.encodeSync(schema)(unicodeWhitespaceOnly)).toEqual(unicodeWhitespaceOnly);
+    expect(Schema.decodeSync(schema)(unicodeWhitespaceOnly)).toEqual(unicodeWhitespaceOnly);
   });
 
   it("accepts OpenCode's nested JSON operation and enforces bounded graph policy", () => {

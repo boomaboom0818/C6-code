@@ -13,7 +13,7 @@ import { isOrchestrationV2WorkActive } from "@t3tools/contracts";
 import { resolveSelectableModel } from "@t3tools/shared/model";
 import { latestTaskAttempt, taskVerified } from "@t3tools/shared/orchestrationTaskPlan";
 import { mFallback, msg } from "gt-i18n";
-import type { MFunctionType } from "gt-i18n/types";
+import type { M } from "gt-i18n";
 import {
   deriveWorkflowGroups,
   isTerminalSubagentStatus,
@@ -273,7 +273,7 @@ function pickBestMatchingCandidate(
 export function recommendModelFromCatalog(
   category: OrchestrationTaskCategory,
   providers: ReadonlyArray<ServerProvider>,
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): CatalogModelRecommendation {
   const categoryLabel = resolve(CATEGORY_LABELS[category]);
   const candidates = discoverCatalogCandidates(providers);
@@ -327,9 +327,7 @@ export function recommendModelFromCatalog(
       effort: null,
       matchedPreference: null,
       rationale: resolve(
-        msg("No live provider catalog models discovered for {category}.", {
-          category: categoryLabel.toLowerCase(),
-        }),
+        msg`No live provider catalog models discovered for ${{ category: categoryLabel.toLowerCase() }}.`,
       ),
       escalationTarget: null,
     };
@@ -339,25 +337,10 @@ export function recommendModelFromCatalog(
     matchedCandidate.provider.displayName ?? matchedCandidate.provider.driver;
   const rationale = matchedPref
     ? resolve(
-        msg(
-          "Selected {model} ({provider}) from live catalog: matches starting preference ({preference}) for {category}.",
-          {
-            model: matchedCandidate.model.name,
-            provider: providerDisplayName,
-            preference: matchedPref.preferenceName,
-            category: categoryLabel.toLowerCase(),
-          },
-        ),
+        msg`Selected ${{ model: matchedCandidate.model.name }} (${{ provider: providerDisplayName }}) from live catalog: matches starting preference (${{ preference: matchedPref.preferenceName }}) for ${{ category: categoryLabel.toLowerCase() }}.`,
       )
     : resolve(
-        msg(
-          "Selected {model} ({provider}) from live catalog as available default for {category}.",
-          {
-            model: matchedCandidate.model.name,
-            provider: providerDisplayName,
-            category: categoryLabel.toLowerCase(),
-          },
-        ),
+        msg`Selected ${{ model: matchedCandidate.model.name }} (${{ provider: providerDisplayName }}) from live catalog as available default for ${{ category: categoryLabel.toLowerCase() }}.`,
       );
 
   const escalationTarget =
@@ -372,16 +355,9 @@ export function recommendModelFromCatalog(
           modelName: escalationCandidate.model.name,
           rationale: escalationPrefLabel
             ? resolve(
-                msg("Escalate to {model} ({preference} tier) if bounded verification fails.", {
-                  model: escalationCandidate.model.name,
-                  preference: escalationPrefLabel,
-                }),
+                msg`Escalate to ${{ model: escalationCandidate.model.name }} (${{ preference: escalationPrefLabel }} tier) if bounded verification fails.`,
               )
-            : resolve(
-                msg("Escalate to {model} on failure.", {
-                  model: escalationCandidate.model.name,
-                }),
-              ),
+            : resolve(msg`Escalate to ${{ model: escalationCandidate.model.name }} on failure.`),
         };
 
   return {
@@ -402,7 +378,7 @@ export function recommendModelFromCatalog(
 export function resolveAutoOrchestratorModelSelection(
   providers: ReadonlyArray<ServerProvider>,
   category: OrchestrationTaskCategory = "coordinator",
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): {
   readonly selection: ModelSelection;
   readonly recommendation: CatalogModelRecommendation;
@@ -476,7 +452,7 @@ export function deriveOrchestrationWorkspaceState(
     readonly relationshipShells: ReadonlyArray<OrchestrationV2ThreadShell>;
     readonly taskPlanStatus?: string | undefined;
   },
-  resolve: MFunctionType = mFallback,
+  resolve: M = mFallback,
 ): OrchestrationWorkspaceState {
   const { projection, planSteps, providers, relationshipShells } = input;
   const catalogRecommendations: Record<OrchestrationTaskCategory, CatalogModelRecommendation> = {
@@ -613,9 +589,7 @@ export function deriveOrchestrationWorkspaceState(
     let previousPhaseMemberIds: ReadonlyArray<string> = [];
     for (const phase of group.phases) {
       const parallelGroup =
-        phase.members.length > 1
-          ? resolve(msg("Workflow · {phase}", { phase: phase.title }))
-          : null;
+        phase.members.length > 1 ? resolve(msg`Workflow · ${{ phase: phase.title }}`) : null;
       const currentPhaseNodeIds: string[] = [];
       for (const member of phase.members) {
         matchedSubagentIds.add(member.id);
@@ -630,10 +604,7 @@ export function deriveOrchestrationWorkspaceState(
           rawSubagent,
           phaseIndex: phase.index,
           phaseTitle: resolve(
-            msg("{workflow} · {phase}", {
-              workflow: group.workflow.workflowName ?? resolve(msg("Workflow")),
-              phase: phase.title,
-            }),
+            msg`${{ workflow: group.workflow.workflowName ?? resolve(msg("Workflow")) }} · ${{ phase: phase.title }}`,
           ),
           dependsOnIds: previousPhaseMemberIds,
           parallelGroup,

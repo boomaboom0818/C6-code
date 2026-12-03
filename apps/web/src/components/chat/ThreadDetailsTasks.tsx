@@ -1,6 +1,6 @@
 import type { OrchestrationV2PlanStep, ScopedThreadRef } from "@t3tools/contracts";
 import { CheckIcon, ChevronDownIcon, CircleDotIcon, CircleIcon, NetworkIcon } from "lucide-react";
-import { msg, useGT, useMessages } from "gt-react";
+import { msg, useGT, useMessages, type Msg } from "gt-react";
 import { useState } from "react";
 
 import { cn } from "../../lib/utils";
@@ -11,10 +11,10 @@ import { Button } from "../ui/button";
 import { ThreadDetailsSection } from "./ThreadDetailsSection";
 
 const STATUS_LABEL = {
-  pending: msg("Pending", { $context: "task step that has not started" }),
+  pending: msg({ context: "task step that has not started" })`Pending`,
   running: msg("Running"),
   completed: msg("Completed"),
-} satisfies Record<OrchestrationV2PlanStep["status"], ReturnType<typeof msg>>;
+} satisfies Record<OrchestrationV2PlanStep["status"], string | Msg>;
 
 /** The agent's latest task list; collapsed, or in a short card, it keeps only the current step. */
 export function ThreadDetailsTasks({
@@ -48,13 +48,13 @@ export function ThreadDetailsTasks({
     return (
       <ThreadDetailsSection
         headingId="thread-details-tasks-heading"
-        title={gt("Tasks")}
+        title={gt`Tasks`}
         showHeading={false}
       >
         <div className="flex h-6 min-w-0 items-center gap-2 px-2.5 text-xs">
-          <span className="shrink-0 text-muted-foreground">{gt("Tasks")}</span>
+          <span className="shrink-0 text-muted-foreground">{gt`Tasks`}</span>
           <span className="min-w-0 flex-1 truncate text-foreground/80">
-            {current?.text ?? gt("All done")}
+            {current?.text ?? gt`All done`}
           </span>
           {count}
         </div>
@@ -65,14 +65,14 @@ export function ThreadDetailsTasks({
   return (
     <ThreadDetailsSection
       headingId="thread-details-tasks-heading"
-      title={gt("Tasks")}
+      title={gt`Tasks`}
       actions={
         <div className="flex items-center gap-1">
           {threadRef ? (
             <Button
               variant="ghost-muted"
               size="micro"
-              aria-label={gt("Open Orchestration Workspace")}
+              aria-label={gt`Open Orchestration Workspace`}
               onClick={() => useRightPanelStore.getState().open(threadRef, "orchestration")}
             >
               <NetworkIcon aria-hidden className="size-3 shrink-0" />
@@ -84,14 +84,8 @@ export function ThreadDetailsTasks({
             aria-expanded={expanded}
             aria-label={
               expanded
-                ? gt("Collapse tasks, {done} of {total} completed", {
-                    done,
-                    total: plan.steps.length,
-                  })
-                : gt("Expand tasks, {done} of {total} completed", {
-                    done,
-                    total: plan.steps.length,
-                  })
+                ? gt`Collapse tasks, ${{ done }} of ${{ total: plan.steps.length }} completed`
+                : gt`Expand tasks, ${{ done }} of ${{ total: plan.steps.length }} completed`
             }
             onClick={() => setExpanded((value) => !value)}
           >
@@ -106,7 +100,7 @@ export function ThreadDetailsTasks({
     >
       <ul data-thread-details-task-list className="flex max-h-48 flex-col overflow-y-auto text-xs">
         {!expanded && !current ? (
-          <li className="px-2.5 py-1 text-muted-foreground/60">{gt("All done")}</li>
+          <li className="px-2.5 py-1 text-muted-foreground/60">{gt`All done`}</li>
         ) : null}
         {(expanded ? plan.steps : current ? [current] : []).map((step) => (
           <li key={step.id} className="flex min-w-0 items-start gap-2 px-2.5 py-1">

@@ -20,9 +20,7 @@ import {
 export function profileMissingError(connectionId: string): ConnectionBlockedError {
   return new ConnectionBlockedError({
     reason: "configuration",
-    ...translatableDetail(
-      msg("Connection profile {connectionId} is unavailable.", { connectionId }),
-    ),
+    ...translatableDetail(msg`Connection profile ${{ connectionId }} is unavailable.`),
     hop: "device",
   });
 }
@@ -30,9 +28,7 @@ export function profileMissingError(connectionId: string): ConnectionBlockedErro
 export function credentialMissingError(connectionId: string): ConnectionBlockedError {
   return new ConnectionBlockedError({
     reason: "authentication",
-    ...translatableDetail(
-      msg("Connection credential {connectionId} is unavailable.", { connectionId }),
-    ),
+    ...translatableDetail(msg`Connection credential ${{ connectionId }} is unavailable.`),
     hop: "device",
   });
 }
@@ -54,10 +50,7 @@ export function environmentMismatchError(input: {
   return new ConnectionBlockedError({
     reason: "configuration",
     ...translatableDetail(
-      msg(
-        "This address now runs a different C6 Code install ({actual}, not {expected}). Remove this connection and add it again.",
-        { actual: input.actual, expected: input.expected },
-      ),
+      msg`This address now runs a different C6 Code install (${{ actual: input.actual }}, not ${{ expected: input.expected }}). Remove this connection and add it again.`,
     ),
   });
 }
@@ -145,7 +138,7 @@ function relayProtectedError(error: RelayProtectedError): ConnectionAttemptError
         detail,
         i18nMessage,
         traceId,
-        // The tunnel carried the request when T3 Code is what failed to answer.
+        // The tunnel carried the request when C6 Code is what failed to answer.
         hop:
           endpointFailure === "origin_unreachable" || endpointFailure === "invalid_response"
             ? "server"

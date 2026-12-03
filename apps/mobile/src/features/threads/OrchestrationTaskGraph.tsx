@@ -19,15 +19,15 @@ export function OrchestrationTaskGraph(props: {
   const gt = useGT();
   const messages = useMessages();
   const statuses = {
-    planned: gt("Planned"),
-    pending: gt("Pending"),
-    running: gt("Running"),
-    waiting: gt("Waiting"),
-    blocked: gt("Blocked"),
-    completed: gt("Completed"),
-    failed: gt("Failed"),
-    cancelled: gt("Cancelled"),
-    interrupted: gt("Interrupted"),
+    planned: gt`Planned`,
+    pending: gt`Pending`,
+    running: gt`Running`,
+    waiting: gt`Waiting`,
+    blocked: gt`Blocked`,
+    completed: gt`Completed`,
+    failed: gt`Failed`,
+    cancelled: gt`Cancelled`,
+    interrupted: gt`Interrupted`,
   };
   const thread = useAtomValue(environmentThreadDetails.quietThreadAtom(props));
   const control = useAtomCommand(threadEnvironment.controlTaskPlan);
@@ -80,20 +80,20 @@ export function OrchestrationTaskGraph(props: {
       </Text>
       <Text className="text-sm text-foreground-muted">
         {plan.status === "draft"
-          ? gt("Dispatch paused")
+          ? gt`Dispatch paused`
           : plan.status === "completed"
-            ? gt("All acceptance checks verified")
-            : gt("Dispatch active")}
+            ? gt`All acceptance checks verified`
+            : gt`Dispatch active`}
       </Text>
       {plan.status !== "completed" ? (
         <View className="flex-row flex-wrap gap-2">
           <Button
-            label={plan.status === "draft" ? gt("Resume dispatch") : gt("Pause dispatch")}
+            label={plan.status === "draft" ? gt`Resume dispatch` : gt`Pause dispatch`}
             disabled={!canControl || busy}
             onPress={() => void change(plan.status === "draft" ? "resume" : "pause")}
           />
           <Button
-            label={gt("Cancel workers")}
+            label={gt`Cancel workers`}
             tone="danger"
             disabled={!canControl || busy}
             onPress={() => void change("cancel")}
@@ -115,8 +115,8 @@ export function OrchestrationTaskGraph(props: {
             <Text className="text-sm text-foreground-muted">{node.recommendation.rationale}</Text>
             <Text className="text-sm">
               {node.dependsOnIds.length
-                ? gt("Depends on: {deps}", { deps: node.dependsOnIds.join(", ") })
-                : gt("Root task")}
+                ? gt`Depends on: ${{ deps: node.dependsOnIds.join(", ") }}`
+                : gt`Root task`}
             </Text>
             <Text className="text-sm">{node.acceptance}</Text>
             {node.verificationEvidence ? (
@@ -130,28 +130,25 @@ export function OrchestrationTaskGraph(props: {
             ) : null}
             {node.nextRoute ? (
               <Text className="text-sm text-foreground-muted">
-                {gt("Next model: {model}", { model: node.nextRoute.modelSelection.model })}
+                {gt`Next model: ${{ model: node.nextRoute.modelSelection.model }}`}
                 {"\n"}
                 {node.nextRoute.rationale}
               </Text>
             ) : null}
             <Text className="text-sm text-foreground-muted">
               {node.usage
-                ? gt("{tokens} tokens reported", { tokens: node.usage.totalTokens })
-                : gt("No token usage reported by provider")}
+                ? gt`${{ tokens: node.usage.totalTokens }} tokens reported`
+                : gt`No token usage reported by provider`}
             </Text>
             {node.attempts?.map((attempt, index) => (
               <View key={attempt.taskId} className="gap-1 pt-2">
                 <Text className="text-sm">
-                  {gt("Attempt {number}: {model}", {
-                    number: index + 1,
-                    model: attempt.modelSelection.model,
-                  })}
+                  {gt`Attempt ${{ number: index + 1 }}: ${{ model: attempt.modelSelection.model }}`}
                 </Text>
                 <Text className="text-sm text-foreground-muted">{attempt.rationale}</Text>
                 {attempt.childThreadId ? (
                   <Button
-                    label={gt("Inspect attempt")}
+                    label={gt`Inspect attempt`}
                     onPress={() => props.onOpen(attempt.childThreadId!)}
                   />
                 ) : null}
