@@ -704,6 +704,91 @@ describe("modelRouting", () => {
     expect(result.recommended?.providerInstanceId).toBe("claudeAgent");
   });
 
+  it("prices a provider without usage data at the worst reported pressure", () => {
+    // 60% used one day into a weekly window -> on pace for 420%.
+    const overPaceCodex = makeProvider({
+      instanceId: ProviderInstanceId.make("codex"),
+      driver: ProviderDriverKind.make("codex"),
+      usageLimits: {
+        checkedAt: isoAtOffset(0),
+        windows: [
+          {
+            id: "weekly",
+            kind: "weekly",
+            label: "Weekly",
+            usedPercent: 60,
+            windowDurationMins: 10_080,
+            resetsAt: isoAtOffset(6 * 24 * 60 * 60 * 1000),
+          },
+        ],
+      },
+    });
+    const silentMuse = makeProvider({
+      instanceId: ProviderInstanceId.make("muse"),
+      driver: ProviderDriverKind.make("muse"),
+    });
+
+    const result = rankModelsForStep({
+      requirement: { domain: "backend", difficulty: "routine" },
+      dataset: SAMPLE_DATASET,
+      overrideRateTable: createOverrideRateTable({
+        "gpt-6.2-sol": { inputCostPerMillionTokens: 2, outputCostPerMillionTokens: 10 },
+      }),
+      nowMs: NOW_MS,
+      candidates: [
+        makeCandidate(silentMuse, makeModel("gpt-6.2-sol")),
+        makeCandidate(overPaceCodex, makeModel("gpt-6.2-sol")),
+      ],
+    });
+
+    const pressure = (id: string) =>
+      result.ranked.find((entry) => entry.providerInstanceId === id)?.quotaPressure;
+    expect(pressure("codex")).toBeGreaterThan(4);
+    expect(pressure("muse")).toBe(pressure("codex"));
+  });
+
+  it("meters Antigravity Gemini and Claude/GPT models against their own pools", () => {
+    const antigravity = makeProvider({
+      instanceId: ProviderInstanceId.make("antigravity"),
+      driver: ProviderDriverKind.make("antigravity"),
+      usageLimits: {
+        checkedAt: isoAtOffset(0),
+        windows: [
+          {
+            id: "gemini-weekly",
+            kind: "weekly",
+            label: "Gemini Models · Weekly",
+            usedPercent: 97,
+            windowDurationMins: 10_080,
+            resetsAt: isoAtOffset(4 * 24 * 60 * 60 * 1000),
+          },
+          {
+            id: "3p-weekly",
+            kind: "weekly",
+            label: "Claude and GPT models · Weekly",
+            usedPercent: 10,
+            windowDurationMins: 10_080,
+            resetsAt: isoAtOffset(4 * 24 * 60 * 60 * 1000),
+          },
+        ],
+      },
+    });
+
+    const result = rankModelsForStep({
+      requirement: { domain: "backend", difficulty: "routine" },
+      dataset: SAMPLE_DATASET,
+      nowMs: NOW_MS,
+      candidates: [
+        makeCandidate(antigravity, makeModel("gemini-4-neon")),
+        makeCandidate(antigravity, makeModel("claude-opus-5-5")),
+      ],
+    });
+
+    expect(result.excluded.map((entry) => entry.model)).toEqual(["gemini-4-neon"]);
+    const opus = result.ranked.find((entry) => entry.model === "claude-opus-5-5");
+    expect(opus?.quotaPressure).toBeLessThan(1);
+  });
+
   it("picks domain specialists for visual-design and writing tasks", () => {
     const provider = makeProvider({ instanceId: ProviderInstanceId.make("antigravity") });
 

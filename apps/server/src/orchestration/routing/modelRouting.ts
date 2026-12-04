@@ -26,6 +26,7 @@ import type {
   UsageLimitSourceSnapshot,
 } from "@t3tools/contracts";
 import { IsoDateTime } from "@t3tools/contracts";
+import { antigravityPoolApplies } from "@t3tools/shared/usageLimits";
 import { lookupRate, type ModelRate, type RateTable } from "../../usage/usagePricing.ts";
 
 export interface LocalVerificationOutcome {
@@ -93,8 +94,9 @@ const NEUTRAL_CAPABILITY_SCORE = 50;
 const BENCHMARK_PRIOR_WEIGHT = 1.5;
 const BAYESIAN_PRIOR_STRENGTH = 6;
 const UNKNOWN_EFFECTIVE_COST = Number.MAX_SAFE_INTEGER;
-// Missing telemetry gives the subscription no quota discount.
-const UNKNOWN_QUOTA_PRESSURE = 1.0;
+// Missing telemetry never makes a subscription look cheaper than one that reports usage:
+// it takes the worst reported pressure in the same ranking, and never less than list price.
+const MIN_UNKNOWN_QUOTA_PRESSURE = 1.0;
 // Policy: pace is extrapolated from at least this share of a window, so a fresh window's
 // first requests don't project to many times the limit.
 const PACE_MIN_ELAPSED = 0.1;
@@ -755,7 +757,12 @@ function computeModelDomainCapability(params: {
   };
 }
 
-function windowAppliesToModel(window: ServerProviderUsageWindow, modelId: string): boolean {
+function windowAppliesToModel(
+  window: ServerProviderUsageWindow,
+  modelId: string,
+  driver: string,
+): boolean {
+  if (driver === "antigravity" && !antigravityPoolApplies(window, modelId)) return false;
   if (!window.modelIds || window.modelIds.length === 0) return true;
   const lower = modelId.toLowerCase();
   const norm = normalizeSlug(modelId);
@@ -814,7 +821,7 @@ export function reservePlanQuota(
       (selected.verbosityMultiplier ?? 1);
   const seen = new Set<string>();
   for (const window of quotaWindows(candidate)) {
-    if (!windowAppliesToModel(window, selected.model)) continue;
+    if (!windowAppliesToModel(window, selected.model, provider.driver)) continue;
     const key = quotaWindowKey(candidate, window);
     if (seen.has(key)) continue;
     seen.add(key);
@@ -838,7 +845,8 @@ export function reservePlanQuota(
           DateTime.toEpochMillis(turn.startedAt) < since ||
           turn.completedAt === null ||
           DateTime.toEpochMillis(turn.completedAt) > through ||
-          (window.modelIds?.length && (!turn.model || !windowAppliesToModel(window, turn.model)))
+          (window.modelIds?.length &&
+            (!turn.model || !windowAppliesToModel(window, turn.model, provider.driver)))
         )
           continue;
         observedTokens +=
@@ -872,7 +880,8 @@ export function reservePlanQuota(
 
 interface QuotaEvaluation {
   readonly exhaustedReason: string | null;
-  readonly pressure: number;
+  /** Undefined when no usage window applies to the model. */
+  readonly pressure: number | undefined;
   readonly summary: string;
 }
 
@@ -891,13 +900,13 @@ function evaluateUsageLimits(
   }
 
   const allWindows = quotaWindows(candidate).filter((window) =>
-    windowAppliesToModel(window, candidate.model.slug),
+    windowAppliesToModel(window, candidate.model.slug, candidate.provider.driver),
   );
 
   if (allWindows.length === 0) {
     return {
       exhaustedReason: null,
-      pressure: UNKNOWN_QUOTA_PRESSURE,
+      pressure: undefined,
       summary: "no usage window reported",
     };
   }
@@ -1179,7 +1188,22 @@ export function rankModelsForStep(input: RankModelsForStepInput): ModelRoutingRe
   const requiredContextTokens = input.requirement.requiredContextTokens;
   const preferFast = input.requirement.preferFast === true || difficulty === "mechanical";
 
-  for (const candidate of input.candidates) {
+  const evaluated = input.candidates.map((candidate) => ({
+    candidate,
+    quota: evaluateUsageLimits(candidate, input.plannedQuotaUsage, nowMs),
+  }));
+  const unknownQuotaPressure = Math.max(
+    MIN_UNKNOWN_QUOTA_PRESSURE,
+    ...evaluated.flatMap(({ candidate, quota }) =>
+      quota.pressure !== undefined &&
+      Number.isFinite(quota.pressure) &&
+      resolveBillingMode(candidate.provider, candidate.instanceConfig) === "subscription"
+        ? [quota.pressure]
+        : [],
+    ),
+  );
+
+  for (const { candidate, quota } of evaluated) {
     const reasons: Array<string> = [];
     if (!candidate.canRunChildTask || candidate.constraints.length > 0) {
       reasons.push(
@@ -1214,7 +1238,6 @@ export function rankModelsForStep(input: RankModelsForStepInput): ModelRoutingRe
       );
     }
 
-    const quota = evaluateUsageLimits(candidate, input.plannedQuotaUsage, nowMs);
     if (quota.exhaustedReason !== null) {
       reasons.push(quota.exhaustedReason);
     }
@@ -1309,7 +1332,8 @@ export function rankModelsForStep(input: RankModelsForStepInput): ModelRoutingRe
             1_000_000) *
           (carbonRates ? carbonQuota.relativeToCarbon : 1)
         : undefined;
-      const quotaPressure = billingMode === "subscription" ? quota.pressure : undefined;
+      const quotaPressure =
+        billingMode === "subscription" ? (quota.pressure ?? unknownQuotaPressure) : undefined;
       const effectiveCost =
         estimatedCostUsd === undefined
           ? UNKNOWN_EFFECTIVE_COST
