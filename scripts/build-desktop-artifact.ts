@@ -41,6 +41,7 @@ import {
   selectCliRuntimeExternalDependencies,
 } from "./lib/cli-external-packages.ts";
 import { loadRepoEnv } from "./lib/public-config.ts";
+import { validateDesktopConnectConfig } from "./lib/desktop-connect-config.ts";
 import { selectDesktopRuntimeExternalDependencies } from "./lib/desktop-external-packages.ts";
 import { resolveCatalogDependencies } from "./lib/resolve-catalog.ts";
 import { resolveTaggedSourceVersion } from "./lib/tagged-source-version.ts";
@@ -648,6 +649,11 @@ export class InlinedExternalPackageError extends Schema.TaggedError<InlinedExter
     return `The server bundle inlined packages that must stay external: ${this.packages.join(", ")}. These are native addons or their loaders; inlined, they resolve prebuilds relative to the bundle and silently lose native acceleration. Check the deps.neverBundle wiring in apps/server/vite.config.ts.`;
   }
 }
+
+class DesktopConnectConfigurationError extends Schema.TaggedError<DesktopConnectConfigurationError>()(
+  "DesktopConnectConfigurationError",
+  { cause: Schema.Defect() },
+) {}
 
 export class MissingDesktopBuildInputError extends Schema.TaggedError<MissingDesktopBuildInputError>()(
   "MissingDesktopBuildInputError",
@@ -3833,6 +3839,11 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
       buildCommand: "vp run build:desktop",
     });
   }
+
+  yield* Effect.try({
+    try: () => validateDesktopConnectConfig(repoRoot, loadRepoEnv({ repoRoot })),
+    catch: (cause) => new DesktopConnectConfigurationError({ cause }),
+  });
 
   const webAssetBrand = resolveDesktopWebAssetBrand(appVersion);
   yield* applyWebBrandAssets(webAssetBrand, "apps/server/dist/client");

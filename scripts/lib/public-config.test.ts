@@ -15,6 +15,16 @@ afterEach(() => {
 });
 
 describe("loadRepoEnv", () => {
+  it("includes Connect configuration in a fresh source checkout", () => {
+    const config = loadRepoEnv({ baseEnv: {}, repoRoot: makeTemporaryDirectory() });
+    expect(config.T3CODE_RELAY_URL).toBe("https://relay.t3.codes");
+    expect(config.VITE_T3CODE_RELAY_URL).toBe(config.T3CODE_RELAY_URL);
+    expect(config.T3CODE_CLERK_PUBLISHABLE_KEY).toMatch(/^pk_live_/);
+    expect(config.VITE_CLERK_PUBLISHABLE_KEY).toBe(config.T3CODE_CLERK_PUBLISHABLE_KEY);
+    expect(config.T3CODE_CLERK_JWT_TEMPLATE).toBe("t3-relay");
+    expect(config.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID).toBe("hzxSgY2cH10sDU2r");
+  });
+
   it("applies process, root local, and root precedence in that order", () => {
     const repoRoot = makeTemporaryDirectory();
     NodeFS.writeFileSync(
