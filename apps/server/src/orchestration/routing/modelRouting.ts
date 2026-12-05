@@ -97,6 +97,8 @@ const UNKNOWN_EFFECTIVE_COST = Number.MAX_SAFE_INTEGER;
 // Missing telemetry never makes a subscription look cheaper than one that reports usage:
 // it takes the worst reported pressure in the same ranking, and never less than list price.
 const MIN_UNKNOWN_QUOTA_PRESSURE = 1.0;
+// Keep prices distinguishable even when a subscription reports zero usage.
+const MIN_REPORTED_QUOTA_PRESSURE = 0.01;
 // Policy: pace is extrapolated from at least this share of a window, so a fresh window's
 // first requests don't project to many times the limit.
 const PACE_MIN_ELAPSED = 0.1;
@@ -899,8 +901,10 @@ function evaluateUsageLimits(
     };
   }
 
-  const allWindows = quotaWindows(candidate).filter((window) =>
-    windowAppliesToModel(window, candidate.model.slug, candidate.provider.driver),
+  const allWindows = quotaWindows(candidate).filter(
+    (window) =>
+      !(Date.parse(window.resetsAt ?? "") <= nowMs) &&
+      windowAppliesToModel(window, candidate.model.slug, candidate.provider.driver),
   );
 
   if (allWindows.length === 0) {
@@ -952,7 +956,7 @@ function evaluateUsageLimits(
 
   return {
     exhaustedReason: null,
-    pressure: worstPressure,
+    pressure: Math.max(MIN_REPORTED_QUOTA_PRESSURE, worstPressure),
     summary: worstSummary,
   };
 }

@@ -1631,6 +1631,8 @@ describe("modelRouting", () => {
       expect(pressure(weekly(81, 3.3))).toBeGreaterThan(2);
       // A fresh window's first use does not extrapolate to many times the limit.
       expect(pressure(weekly(1, 6.99))).toBeLessThan(1);
+      expect(rankOn(weekly(0, 7)).recommended!.effectiveCost).toBeGreaterThan(0);
+      expect(pressure(weekly(99, -1))).toBe(1);
     });
   });
 });
