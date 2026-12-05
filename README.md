@@ -16,6 +16,8 @@ The goal is to give a coding task to a coordinator that discovers your available
 
 The implementation reuses T3 Code's existing delegation, permissions, worktrees, event persistence, and client runtime. Reported usage comes from providers; missing usage remains unknown. The fork does not claim measured token savings or universally optimal model choices.
 
+It works with Claude Code, Codex, OpenCode, Grok Build, Antigravity, Kiro, Pi, Muse Code, fx, and any [ACP](./docs/user/providers-acp.md) agent.
+
 ## Model routing
 
 The server includes a deterministic model ranker (`rankModelsForStep`) that scores enabled provider models for a step's `domain` and `difficulty` (`mechanical`, `routine`, or `hard`; defaults to `routine`):

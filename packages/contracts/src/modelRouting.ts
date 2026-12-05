@@ -124,12 +124,24 @@ export const ModelBenchmarkOverrides = Schema.Struct({
 export type ModelBenchmarkOverrides = typeof ModelBenchmarkOverrides.Type;
 
 export const ModelRoutingStepRequirement = Schema.Struct({
-  /** Domain tag matching benchmarks (e.g. "backend", "frontend", "math", "writing", "visual-design", "general"). */
-  domain: TrimmedNonEmptyString,
+  domain: TrimmedNonEmptyString.pipe(
+    Schema.annotateEncoded({
+      description:
+        'Choose one benchmark tag, such as "backend", "frontend", "coding", "math", "writing", "visual-design", or "general". Use the tag verbatim.',
+    }),
+  ),
   difficulty: Schema.optional(ModelRoutingDifficulty),
-  estimatedInputTokens: Schema.optional(NonNegativeInt),
-  /** The cached subset of estimatedInputTokens. Treat input as uncached when omitted. */
-  estimatedCachedInputTokens: Schema.optional(NonNegativeInt),
+  estimatedInputTokens: Schema.optional(
+    NonNegativeInt.annotate({
+      description: "Estimated total input tokens, including cached tokens.",
+    }),
+  ),
+  estimatedCachedInputTokens: Schema.optional(
+    NonNegativeInt.annotate({
+      description:
+        "Estimated cached subset of the total input tokens. Omit if the cached portion is unknown.",
+    }),
+  ),
   estimatedOutputTokens: Schema.optional(NonNegativeInt),
   requiredContextTokens: Schema.optional(NonNegativeInt),
   requireVision: Schema.optional(Schema.Boolean),
