@@ -36,7 +36,7 @@ export function validateDesktopConnectConfig(
       .map((name) => NodeFS.readFileSync(NodePath.join(folder, name), "utf8"));
     const missing = keys.filter((key) => {
       const value = env[key]?.trim();
-      return !value || !sources.some((source) => source.includes(JSON.stringify(value)));
+      return !value || !sources.some((source) => source.includes(value));
     });
     if (missing.length > 0) {
       throw new Error(
